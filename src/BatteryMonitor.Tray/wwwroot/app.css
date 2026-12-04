@@ -323,3 +323,5 @@ tr.cpunote td{font-size:var(--t-xs);color:var(--ink-2);background:var(--credit-w
 #sys-body .row .v{font-variant-numeric:tabular-nums}
 .sys-acts{display:flex;gap:var(--s2);flex-wrap:wrap;margin-top:var(--s3)}
 #sys-msg:empty{display:none}
+/* Statement: an item's name stays on one line; meta (exe, process count, Running now) wraps below it instead. */
+#stmt .lead > .tog{white-space:nowrap}
