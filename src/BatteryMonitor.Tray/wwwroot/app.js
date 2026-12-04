@@ -971,7 +971,9 @@ function renderRules() {
     <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
 
   const sv = S.ru.saver, hist = [...(S.ruAlerts || [])].sort((a, b) => b.utc.localeCompare(a.utc)).slice(0, 10);
-  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${txtIn(`extraProtected.${i}`, 'Protected program')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="Unprotect ${esc(n || 'this program')}">Unprotect</button></div>`).join('');
+  // Saved names are shown as text (fixed; only Unprotect); only a row added since the last save is a text box.
+  const savedProt = new Set((S.ru.saved.extraProtected || []).map(normProt));
+  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${savedProt.has(normProt(n)) && n ? `<span class="pname">${esc(n)}</span>` : txtIn(`extraProtected.${i}`, 'Program to protect, for example code.exe')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="${savedProt.has(normProt(n)) ? 'Unprotect' : 'Remove'} ${esc(n || 'this program')}">${savedProt.has(normProt(n)) ? 'Unprotect' : 'Remove'}</button></div>`).join('');
   $('#ru-aside').innerHTML = `
     <div class="box" id="ru-prot"><h2 class="cap">Protected programs</h2>
       <p class="hint" style="margin-bottom:var(--s3)">Never suspended or stopped: not by Suspend or Kill, the tray, auto-kill or battery saver.</p>
