@@ -974,7 +974,9 @@ function renderHealth() {
     A calibration lets the battery relearn: charge to 100%, run it down to a few percent, charge again (on Lenovo: Vantage → Battery → Battery Gauge Reset).</p></div></div>` : '';
   const measuredRows = me
     ? row('<b>Measured by this app</b>', `about ${Math.round(me.percentOfDesign)}% (${fmtMwh(me.fullMwh)})`) +
-      `<p class="hint" style="margin-top:var(--s1)">Rough estimate from ${me.runs} ${me.runs === 1 ? 'discharge' : 'discharges'} since ${dayLabel(Date.parse(me.fromUtc))}: ${fmtMwh(me.energyMwh)} drawn took ${me.percentUsed}% off the gauge. Measured draw can read up to ~10–15% low, so the real figure may be a little higher.</p>`
+      `<p class="hint" style="margin-top:var(--s1)">Rough estimate from ${me.runs} ${me.runs === 1 ? 'discharge' : 'discharges'} since ${dayLabel(Date.parse(me.fromUtc))}: ${fmtMwh(me.energyMwh)} drawn took ${me.percentUsed}% off the gauge. ${me.runs > 1
+        ? (Math.round(me.lowPct) === Math.round(me.highPct) ? `Each discharge on its own gave about ${Math.round(me.lowPct)}%.` : `Each discharge on its own gave ${Math.round(me.lowPct)}–${Math.round(me.highPct)}%, so treat it as a range.`)
+        : 'Only one discharge so far; more on battery will make it steadier.'}</p>`
     : row('Measured by this app', 'not enough yet') + '<p class="hint" style="margin-top:var(--s1)">Needs at least 30% of discharge on battery in the last 14 days, in runs of 5% or more.</p>';
   const table = [...ms].reverse().slice(0, 12).map(m => `<tr class="${m.changePct != null && m.changePct <= -1 ? 'flag' : ''}"><td>${monthLabel(m.month)}</td><td class="r">${fmtMwh(m.fullMwh)}</td><td class="r">${m.percentOfDesign.toFixed(1)}%</td><td class="r">${m.cycles ?? '–'}</td><td class="r">${m.changePct == null ? '–' : signed(m.changePct)}</td></tr>`).join('');
   body.innerHTML = `${staleBox}

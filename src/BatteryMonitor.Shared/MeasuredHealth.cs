@@ -9,9 +9,11 @@ public sealed record DischargeSample(DateTime Utc, int Percent, bool OnAc, int? 
 /// Full-charge capacity worked out from the app's own readings, independent of the battery's fuel gauge:
 /// energy drawn (measured rate × time) divided by the percent it took off the gauge.
 /// FullMwh is that energy scaled to 100 %. Runs is the number of discharges used, PercentUsed their total drop.
+/// LowPct/HighPct: the lowest and highest percent-of-design any single discharge gave on its own, so the spread is shown
+/// instead of a fixed error margin.
 /// </summary>
 public sealed record MeasuredHealthDto(double FullMwh, double PercentOfDesign, int PercentUsed, double EnergyMwh, int Runs,
-    DateTime FromUtc);
+    DateTime FromUtc, double LowPct, double HighPct);
 
 /// <summary>Why the battery's own capacity figure may be out of date. Since: the day it last changed.</summary>
 public sealed record StaleGaugeDto(string Since, int Days, int? CyclesThen, int? CyclesNow);
@@ -30,6 +32,7 @@ public static class MeasuredHealth
     {
         if (designMwh <= 0 || samples.Count < 2) return null;
         double energy = 0; int pct = 0, runs = 0;
+        double low = double.MaxValue, high = double.MinValue;
         DateTime? from = null;
 
         // The gauge moves in whole percent, so a run is measured from its first percent step to its last one: energy
@@ -43,7 +46,10 @@ public static class MeasuredHealth
         {
             if (firstStepPct >= 0 && firstStepPct - lastStepPct >= MinRunPercent && lastStepE > firstStepE)
             {
-                energy += lastStepE - firstStepE; pct += firstStepPct - lastStepPct; runs++;
+                double e = lastStepE - firstStepE; int p = firstStepPct - lastStepPct;
+                energy += e; pct += p; runs++;
+                double one = 100.0 * (e / p * 100) / designMwh;
+                low = Math.Min(low, one); high = Math.Max(high, one);
                 if (from is null || runFrom < from) from = runFrom;
             }
             cum = 0; firstStepE = lastStepE = -1; firstStepPct = lastStepPct = -1; inRun = false;
@@ -70,7 +76,7 @@ public static class MeasuredHealth
         if (pct < MinTotalPercent || energy <= 0) return null;
         double full = energy / pct * 100;
         return new MeasuredHealthDto(Math.Round(full), Math.Round(100 * full / designMwh, 1), pct, Math.Round(energy), runs,
-            from!.Value);
+            from!.Value, Math.Round(low, 1), Math.Round(high, 1));
     }
 
     /// <summary>

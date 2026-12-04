@@ -49,6 +49,19 @@ public sealed class MeasuredHealthTests
         Assert.Equal(2, m.Runs);
         Assert.InRange(m.PercentUsed, 35, 37);
         Assert.InRange(m.FullMwh, 49000, 51500);
+        Assert.True(m.LowPct <= m.PercentOfDesign && m.PercentOfDesign <= m.HighPct);
+    }
+
+    [Fact]
+    public void Range_shows_the_spread_between_discharges()
+    {
+        var s = new List<DischargeSample>();
+        s.AddRange(Run(T0, 90, 70, 20000, 90));            // 500 mWh per % → 50,000 (87.7 %)
+        s.AddRange(Run(T0.AddHours(2), 70, 50, 20000, 81)); // 450 mWh per % → 45,000 (78.9 %)
+        var m = MeasuredHealth.Estimate(s, 57000)!;
+        Assert.InRange(m.LowPct, 77, 81);
+        Assert.InRange(m.HighPct, 86, 89.5);
+        Assert.InRange(m.PercentOfDesign, m.LowPct, m.HighPct);
     }
 
     [Fact]
