@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BatteryMonitor.Service/BatteryMonitor.Service.csproj" />
+    <Project Path="src/BatteryMonitor.Shared/BatteryMonitor.Shared.csproj" />
+    <Project Path="src/BatteryMonitor.Tray/BatteryMonitor.Tray.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BatteryMonitor.Tests/BatteryMonitor.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,13 @@
+.devdata/
+bin/
+obj/
+.devtools/
+publish/
+
+# Kept local, not published
+LOG.md
+CLAUDE.md
+.devrun.log
+.impeccable/
+.vs/
+*.user

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Battery Monitor</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13Z"/><path d="M8 6.5v3.2M8 11.6v.1"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.8A5.5 5.5 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8Z"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 16 16"><path d="M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13h10"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3"/></symbol>
+  <symbol id="i-bat" viewBox="0 0 16 16"><rect x="1.5" y="4.5" width="11.5" height="7"/><path d="M14.5 7v2"/><path d="M3.5 6.5v3h4.5v-3Z" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand">Battery&nbsp;Monitor</div>
+  <nav class="nav" aria-label="Sections">
+    <button data-v="statement" aria-current="page">Statement</button>
+    <button data-v="apps">Processes <span class="n" id="n-apps"></span></button>
+    <button data-v="sleep">Sleep <span class="n" id="n-sleep"></span></button>
+    <button data-v="health">Health <span class="n" id="n-health"></span></button>
+    <button data-v="startup">Startup</button>
+    <button data-v="charging">Charging</button>
+    <button data-v="rules">Rules</button>
+    <button data-v="reports">Reports</button>
+  </nav>
+  <div class="top-r">
+    <span class="live" id="live" title="Waiting for the service"><span class="dot off" id="live-dot"></span><span id="live-text">Connecting</span></span>
+    <button class="ghost" id="theme" aria-label="Switch light or dark theme"><svg class="i"><use href="#i-moon"/></svg>Theme</button>
+  </div>
+</header>
+
+<!-- ============ STATEMENT ============ -->
+<section class="view on" id="v-statement" aria-labelledby="st-h">
+  <div>
+    <div class="period">
+      <div><h1 id="st-h"><span id="st-title">Today</span> · <span id="st-range"></span></h1></div>
+      <div class="acts">
+        <div class="seg" role="group" aria-label="Period" id="st-seg">
+          <button aria-pressed="false" data-r="hour">Hour</button><button aria-pressed="true" data-r="day">Day</button><button aria-pressed="false" data-r="week">Week</button>
+        </div>
+        <button class="btn" id="st-exp" aria-expanded="false" aria-controls="st-menu"><svg class="i"><use href="#i-dl"/></svg>Export CSV</button>
+      </div>
+    </div>
+    <div id="st-menu" hidden><div class="box" style="margin-top:var(--s4)"><h2 class="cap" id="st-exp-cap">Export this period as CSV</h2>
+      <div class="acts" style="justify-content:flex-start"><button class="btn" data-exp="battery">Battery samples</button><button class="btn" data-exp="apps">Energy by app, per hour</button><button class="btn" id="st-exp-x">Close</button></div>
+      <p class="hint" style="margin-top:var(--s2)">Exports the period shown, or the span you dragged across. You choose where to save the file. Battery samples are the raw rows (kept 14 days); energy by app is the hourly summary, so it covers whole hours only, and its figures are estimates.</p></div></div>
+    <div id="st-msg" role="status"></div>
+
+    <div class="bal-wrap">
+      <div class="bal-legend">
+        <span><i class="sw db"></i>Draining</span><span><i class="sw cr"></i>On AC</span><span><i class="sw sl"></i>Asleep</span><span><i class="sw fc"></i>Forecast</span>
+        <span class="muted" style="margin-left:auto">Drag across the line to itemise any span</span>
+      </div>
+      <div id="bal-wrap-inner">
+        <svg id="bal" role="img" aria-label="Battery balance"></svg>
+      </div>
+      <div class="sel-info" aria-live="polite">
+        <span id="sel-text"></span>
+        <button class="link" id="sel-reset" hidden>Show the whole period</button>
+      </div>
+      <p class="note" id="cov-note" hidden></p>
+    </div>
+
+    <div id="st-error"></div>
+    <table id="stmt" aria-describedby="est-note">
+      <caption class="sr">Energy drawn from the battery, itemised by app</caption>
+      <thead><tr>
+        <th scope="col">Item</th>
+        <th scope="col" class="r">Running</th>
+        <th scope="col" class="r">CPU time</th>
+        <th scope="col" class="r" aria-sort="descending">Energy</th>
+        <th scope="col" class="r">Share</th>
+        <th scope="col" class="r" title="Battery percent this line used. Lines add up to the drop in the period when it only drained.">Battery</th>
+        <th scope="col" class="r">Actions</th>
+      </tr></thead>
+      <tbody id="stmt-body"></tbody>
+    </table>
+    <p class="est" id="est-note"><svg class="i"><use href="#i-info"/></svg>Totals are measured at the battery. Per-app lines are estimates: 70% of the measured energy is split by each process's CPU time, and the other 30% is shown as Screen &amp; system (display, Wi-Fi and chips, which no app owns).</p>
+  </div>
+
+  <aside>
+    <div class="box" id="box-now">
+      <h2 class="cap">Balance now</h2>
+      <div class="big"><span id="now-pct">&ndash;</span><small id="now-state"></small></div>
+      <div class="gauge" aria-hidden="true"><i id="now-gauge" style="inset:0 100% 0 0"></i></div>
+      <div class="row"><span>Draw</span><span class="v" id="now-draw">&ndash;</span></div>
+      <div class="row"><span>Time left at this rate</span><span class="v" id="now-left">&ndash;</span></div>
+      <div class="row"><span>Charge held</span><span class="v" id="now-cap">&ndash;</span></div>
+      <div id="now-whatif"></div>
+    </div>
+    <div class="box">
+      <h2 class="cap">Notices</h2>
+      <div id="notices"><div class="notice"><div></div><div class="sk" style="width:70%"></div></div></div>
+    </div>
+    <div class="box">
+      <h2 class="cap">This span</h2>
+      <div id="span-box"><div class="sk" style="width:80%;margin:8px 0"></div><div class="sk" style="width:60%;margin:8px 0"></div><div class="sk" style="width:70%;margin:8px 0"></div></div>
+    </div>
+    <div class="box" id="box-screen">
+      <h2 class="cap">Screen today</h2>
+      <div id="screen-box"><div class="sk" style="width:80%;margin:8px 0"></div><div class="sk" style="width:60%;margin:8px 0"></div></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ PROCESSES ============ -->
+<section class="view" id="v-apps" aria-labelledby="ap-h">
+  <div>
+    <div class="period"><div><h1 id="ap-h">Apps &amp; processes</h1><p class="lbl">Every process the service can see, including hidden, elevated and Windows services. Now, from the latest sample.</p></div></div>
+    <div class="toolbar">
+      <input class="search" id="ap-q" type="search" placeholder="Filter by name, PID or service" aria-label="Filter processes">
+      <div role="group" aria-label="Process type" style="display:flex;gap:6px;flex-wrap:wrap" id="ap-chips">
+        <button class="chip" aria-pressed="true" data-f="all">All</button><button class="chip" aria-pressed="false" data-f="app">Apps</button><button class="chip" aria-pressed="false" data-f="background">Background</button><button class="chip" aria-pressed="false" data-f="service">Services</button><button class="chip" aria-pressed="false" data-f="hidden">Hidden</button><button class="chip" aria-pressed="false" data-f="elevated">Elevated</button>
+      </div>
+    </div>
+    <div id="ap-error"></div>
+    <div class="tblwrap"><table id="ap-table">
+      <caption class="sr">Processes grouped by program, with current power draw</caption>
+      <thead><tr><th scope="col">Process</th><th scope="col">Type</th><th scope="col" class="r">PID</th><th scope="col" class="r">CPU</th><th scope="col" class="r">Memory</th><th scope="col" class="r" aria-sort="descending">Power now</th><th scope="col" class="r">Actions</th></tr></thead>
+      <tbody id="ap-body"></tbody>
+    </table></div>
+    <div class="empty" id="ap-empty" hidden>No process matches this filter. <button class="link" id="ap-clear">Clear the filter</button></div>
+    <p class="est"><svg class="i"><use href="#i-info"/></svg>Power per process is an estimate from CPU use in the last sample. The service reads every process; whether a process has a window is read from your signed-in session. While on AC, energy is not attributed and power shows as a dash.</p>
+  </div>
+  <aside>
+    <div class="box" id="ap-sel"><h2 class="cap">Selected</h2><div class="hint">Select a process to see its details.</div></div>
+    <div class="box taglegend"><h2 class="cap">Tags</h2>
+      <div class="row"><span><span class="tag">App</span></span><span class="muted">Has a visible window</span></div>
+      <div class="row"><span><span class="tag">Background</span></span><span class="muted">No window, not a service</span></div>
+      <div class="row"><span><span class="tag svc">Service</span></span><span class="muted">Hosts a Windows service</span></div>
+      <div class="row"><span><span class="tag hid">Hidden</span></span><span class="muted">Background, no window on itself, its parent or its app, and not a Windows file</span></div>
+      <div class="row"><span><span class="tag elev">Elevated</span></span><span class="muted">Admin or SYSTEM, or in another session</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ SLEEP ============ -->
+<section class="view" id="v-sleep" aria-labelledby="sl-h">
+  <div>
+    <div class="period"><div><h1 id="sl-h">Sleep</h1><p class="lbl">Classic S3 sleep: no app runs while asleep. Drain comes from the hardware and from wakes.</p></div>
+      <div class="seg" role="group" aria-label="Period" id="sl-seg"><button aria-pressed="false" data-d="1">Day</button><button aria-pressed="true" data-d="7">Week</button><button aria-pressed="false" data-d="30">Month</button></div></div>
+    <div id="sl-error"></div>
+    <h2 class="cap" style="margin-top:var(--s5)">Lost per night</h2>
+    <svg id="sleepbars" width="100%" height="150" viewBox="0 0 900 150" role="img" aria-label="Percent lost per night"></svg>
+    <table style="margin-top:var(--s4)">
+      <caption class="sr" id="sl-cap">Sleep sessions</caption>
+      <thead><tr><th scope="col">Went to sleep</th><th scope="col" class="r">Asleep</th><th scope="col" class="r">Lost</th><th scope="col" class="r">Per hour</th><th scope="col">Woke at</th><th scope="col">Note</th></tr></thead>
+      <tbody id="sl-body"></tbody>
+    </table>
+    <p class="note" id="sl-note"></p>
+  </div>
+  <aside>
+    <div class="box"><h2 class="cap">What woke it</h2>
+      <p class="muted" style="font-size:var(--t-sm)">While the service runs, Windows tells it when the laptop sleeps and wakes, and Windows names what woke it (a key, the power button, a wake timer or a network adapter). A wake timer or a network adapter raises an Unexpected wake alert. So does a wake with no named source, unless the laptop had hibernated (Windows never names a source then) or the screen came on as you opened it. Sleeps found only from gaps between samples show no source.</p>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ LATER-STAGE VIEWS ============ -->
+<section class="view" id="v-health" aria-labelledby="he-h">
+  <div>
+    <div class="period"><div><h1 id="he-h">Battery health</h1><p class="lbl">From Windows' battery report, read daily</p></div></div>
+    <div id="he-error"></div>
+    <div id="he-body"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside><div class="box" id="he-aside"><h2 class="cap">Battery</h2><div class="sk" style="width:70%;margin:8px 0"></div><div class="sk" style="width:50%;margin:8px 0"></div></div></aside>
+</section>
+
+<section class="view" id="v-startup" aria-labelledby="su-h">
+  <div>
+    <div class="period"><div><h1 id="su-h">Startup</h1><p class="lbl">Programs, tasks and services that start with Windows, with what they cost over 7 days</p></div></div>
+    <div id="su-error"></div>
+    <div id="su-body"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside><div class="box" id="su-aside"><h2 class="cap">If you turn off the flagged items</h2><div class="sk" style="width:70%;margin:8px 0"></div><div class="sk" style="width:50%;margin:8px 0"></div></div></aside>
+</section>
+
+<section class="view" id="v-charging" aria-labelledby="ch-h">
+  <div>
+    <div class="period"><div><h1 id="ch-h">Charging habits</h1><p class="lbl">How you charge, and what it does to the battery</p></div>
+      <div class="seg" role="group" aria-label="Period" id="ch-seg"><button aria-pressed="true" data-d="7">Week</button><button aria-pressed="false" data-d="30">Month</button></div></div>
+    <div id="ch-error"></div>
+    <div id="ch-body"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside><div class="box" id="ch-aside"><h2 class="cap">Charge alerts</h2><div class="sk" style="width:70%;margin:8px 0"></div></div></aside>
+</section>
+
+<section class="view" id="v-rules" aria-labelledby="ru-h">
+  <div>
+    <div class="period"><div><h1 id="ru-h">Rules &amp; alerts</h1><p class="lbl">What the monitor watches for, and what it may do on its own.</p></div>
+      <div class="acts"><span class="done" id="ru-msg" role="status"></span><button class="btn" id="ru-revert" disabled>Revert</button><button class="btn pri" id="ru-save" disabled>Save changes</button></div></div>
+    <div id="ru-error"></div>
+    <div id="ru-form"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside id="ru-aside"></aside>
+</section>
+
+<section class="view" id="v-reports" aria-labelledby="re-h">
+  <div>
+    <div class="period"><div><h1 id="re-h">Reports</h1><p class="lbl" id="re-lbl">Written every Monday at 09:00.</p></div>
+      <div class="acts"><button class="btn" id="re-exp" aria-expanded="false" aria-controls="re-menu"><svg class="i"><use href="#i-dl"/></svg>Export CSV</button><button class="btn pri" id="re-open" disabled>Open full report</button></div></div>
+    <div id="re-menu" hidden><div class="box" style="margin-top:var(--s4)"><h2 class="cap">Export the last 7 days as CSV</h2>
+      <div class="acts" style="justify-content:flex-start"><button class="btn" data-exp="battery">Battery samples</button><button class="btn" data-exp="apps">Energy by app, per hour</button><button class="btn" id="re-exp-x">Close</button></div>
+      <p class="hint" style="margin-top:var(--s2)">You choose where to save the file. Battery samples are the raw rows (kept 14 days); energy by app is the hourly summary and its figures are estimates.</p></div></div>
+    <div id="re-msg" role="status"></div>
+    <div id="re-error"></div>
+    <div id="re-body"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside><div class="box" id="re-aside"><h2 class="cap">Past reports</h2><div class="sk" style="width:70%;margin:8px 0"></div></div></aside>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

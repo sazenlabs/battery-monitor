@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battery Monitor · mockup</title>
+<style>
+@font-face{font-family:"Archivo";font-style:normal;font-weight:100 900;font-display:swap;src:url("../assets/fonts/archivo-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Archivo";font-style:normal;font-weight:100 900;font-display:swap;src:url("../assets/fonts/archivo-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
+:root{
+  --paper:#f6f4ef; --paper-2:#efece4; --sheet:#fbfaf6;
+  --ink:#1c1d21; --ink-2:#4d4e55; --ink-3:#616268;
+  --rule:#1c1d21; --leader:#b9b3a6; --hair:#ddd8cc;
+  --credit:#2d6a4f; --credit-wash:#e1ece5;
+  --debit:#c8553d; --debit-ink:#a63e28; --debit-wash:#f6e4de;
+  --sleep:#1c1d21; --sleep-a:.07;
+  --focus:#2d6a4f;
+  --sel:rgba(45,106,79,.12);
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
+  --t-xs:12px;--t-sm:13px;--t-md:14px;--t-lg:16px;--t-xl:20px;--t-2xl:28px;--t-3xl:56px;
+  color-scheme:light;
+}
+:root[data-theme="dark"]{
+  --paper:#18191c; --paper-2:#1f2024; --sheet:#1c1d21;
+  --ink:#ece8df; --ink-2:#bdb8ad; --ink-3:#9a968c;
+  --rule:#ece8df; --leader:#4a4944; --hair:#2f302f;
+  --credit:#6fbf95; --credit-wash:#1f2e27;
+  --debit:#e98a72; --debit-ink:#f0a08a; --debit-wash:#3a2420;
+  --sleep:#ece8df; --sleep-a:.06;
+  --focus:#6fbf95; --sel:rgba(111,191,149,.14);
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--paper)}
+body{font-family:"Archivo","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-size:var(--t-md);line-height:1.45;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums;font-stretch:100%;min-height:100vh}
+::selection{background:var(--credit);color:var(--paper)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-thumb{background:var(--leader);border:3px solid var(--paper)}::-webkit-scrollbar-track{background:var(--paper)}
+a{color:inherit;text-underline-offset:3px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* header */
+.top{display:flex;align-items:center;gap:var(--s5);padding:0 var(--s6);border-bottom:2px solid var(--rule);height:56px;position:sticky;top:0;background:var(--paper);z-index:5}
+.brand{font-weight:700;font-size:var(--t-lg);letter-spacing:.06em;text-transform:uppercase;font-stretch:87%;white-space:nowrap}
+.nav{display:flex;gap:14px;margin-right:auto;overflow-x:auto;scrollbar-width:none}
+.nav button{padding:17px 2px 15px;font-size:var(--t-md);border-bottom:2px solid transparent;margin-bottom:-2px;white-space:nowrap;color:var(--ink-2);display:flex;gap:6px;align-items:baseline}
+.nav button:hover{color:var(--ink)}
+.nav button[aria-current="page"]{color:var(--ink);font-weight:600;border-bottom-color:var(--credit)}
+.nav .n{font-size:var(--t-xs);color:var(--ink-3);font-weight:400}
+.nav .n.flag{color:var(--debit-ink);font-weight:600}
+.top-r{display:flex;align-items:center;gap:var(--s3);font-size:var(--t-xs);color:var(--ink-3)}
+.live{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--credit)}
+.ghost{white-space:nowrap;border:1px solid var(--leader);padding:5px 10px;font-size:var(--t-xs);color:var(--ink-2);display:inline-flex;gap:6px;align-items:center}
+.ghost:hover{border-color:var(--ink);color:var(--ink)}
+
+/* layout */
+.view{display:none;padding:var(--s6);gap:var(--s6);grid-template-columns:minmax(0,1fr) 340px;max-width:1520px;margin:0 auto}
+.view.on{display:grid}
+.view.single{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1180px){.view{grid-template-columns:minmax(0,1fr)}}
+.period{display:flex;justify-content:space-between;align-items:flex-end;gap:var(--s4);border-bottom:1px solid var(--rule);padding-bottom:var(--s3);flex-wrap:wrap}
+.period .lbl{font-size:var(--t-sm);color:var(--ink-2);margin-top:4px;max-width:70ch}
+h1,h2{font-weight:600;letter-spacing:-.01em;font-stretch:92%}
+h1{font-size:var(--t-2xl);line-height:1.15}
+h2{font-size:var(--t-xl);margin-bottom:var(--s3)}
+h2.cap,h3{font-stretch:100%;letter-spacing:.09em;font-size:var(--t-xs);font-weight:700;text-transform:uppercase;letter-spacing:.09em;margin-bottom:var(--s3)}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{padding:6px 14px;font-size:var(--t-sm);border-right:1px solid var(--rule)}
+.seg button:last-child{border-right:0}
+.seg button:hover{background:var(--paper-2)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+.note{font-size:var(--t-xs);color:var(--ink-3);margin-top:var(--s2)}
+.muted{color:var(--ink-2)}
+
+/* balance line */
+.bal-wrap{margin:var(--s5) 0 var(--s2);position:relative}
+.bal-legend{display:flex;gap:var(--s5);font-size:var(--t-xs);color:var(--ink-2);margin-bottom:var(--s2);flex-wrap:wrap;align-items:center}
+.sw{display:inline-block;width:18px;height:0;vertical-align:middle;margin-right:6px}
+.sw.cr{border-top:3px solid var(--credit)}.sw.db{border-top:2px solid var(--ink)}.sw.fc{border-top:2px dashed var(--ink-3)}
+.sw.sl{height:10px;background:repeating-linear-gradient(135deg,var(--ink) 0 1px,transparent 1px 5px);opacity:.35;border:0}
+#bal{width:100%;height:210px;display:block;cursor:crosshair;user-select:none;touch-action:none}
+.sel-info{display:flex;gap:var(--s4);align-items:center;font-size:var(--t-sm);flex-wrap:wrap}
+.sel-info b{font-weight:600}
+.link{text-decoration:underline;color:var(--ink-2);font-size:var(--t-sm)}
+.link:hover{color:var(--ink)}
+
+/* statement table */
+table{width:100%;border-collapse:collapse;font-size:var(--t-md)}
+caption{text-align:left;font-size:var(--t-xs);color:var(--ink-3);padding-bottom:var(--s2)}
+th{font-size:var(--t-xs);text-transform:uppercase;letter-spacing:.07em;text-align:left;color:var(--ink-2);font-weight:600;padding:8px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
+th button{display:inline-flex;gap:4px;align-items:center;text-transform:inherit;letter-spacing:inherit;font-weight:inherit;color:inherit}
+th button:hover{color:var(--ink)}
+td{padding:9px 8px;border-bottom:1px dotted var(--leader);vertical-align:baseline}
+.r{text-align:right}
+td.name{width:44%}
+.lead{display:flex;align-items:baseline;gap:8px;min-width:0}
+.lead::after{content:"";flex:1;border-bottom:1px dotted var(--leader);transform:translateY(-4px);min-width:16px}
+.tog{display:inline-flex;align-items:center;gap:6px;font-weight:500}
+.tog svg{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+.tog[aria-expanded="true"] svg{transform:rotate(90deg)}
+.tag{font-size:11px;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--leader);padding:0 5px;color:var(--ink-2);white-space:nowrap;font-weight:500}
+.tag.hid{border-style:dashed}
+.tag.svc{border-color:var(--ink-3)}
+.tag.elev{border-color:var(--debit);color:var(--debit-ink)}
+tr.sub td{font-size:var(--t-sm);color:var(--ink-2);border-bottom-style:dotted}
+tr.sub td.name{padding-left:34px}
+tr.sub2 td.name{padding-left:58px}
+tr.flag td{background:var(--debit-wash)}
+tr.flag .tog{color:var(--debit-ink)}
+tr.tot td{border-top:2px solid var(--rule);border-bottom:0;font-weight:700;padding-top:12px}
+tr.credit td{color:var(--credit);font-weight:600;border-bottom:1px solid var(--rule)}
+.shbar{display:inline-block;height:6px;background:var(--ink);vertical-align:middle;margin-right:8px;opacity:.75}
+tr.flag .shbar{background:var(--debit)}
+.acts{display:flex;gap:6px;justify-content:flex-end;white-space:nowrap}
+.btn{border:1px solid var(--rule);padding:4px 10px;font-size:var(--t-xs);font-weight:500;display:inline-flex;align-items:center;gap:6px;min-height:28px}
+.btn:hover{background:var(--paper-2)}
+.btn.pri{background:var(--ink);color:var(--paper)}
+.btn.pri:hover{background:var(--ink-2)}
+.btn.kill{border-color:var(--debit);color:var(--debit-ink);margin-left:14px}
+#stmt tr:not(.flag) .acts,#ap-body tr:not(.flag) .acts{opacity:0;transition:opacity .15s}
+td.tags{white-space:nowrap}
+#stmt tr:not(.flag):hover .acts,#stmt tr:not(.flag):focus-within .acts,#ap-body tr:not(.flag):hover .acts,#ap-body tr:not(.flag):focus-within .acts{opacity:1}
+.btn.kill:hover,.btn.kill:focus-visible{background:var(--debit-ink);color:#fff}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.confirm td{background:var(--sheet);border-bottom:1px solid var(--rule)}
+.confirm .box{display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;font-size:var(--t-sm);padding:4px 0}
+.confirm .box b{color:var(--debit-ink)}
+.done{font-size:var(--t-xs);color:var(--credit);font-weight:600}
+.est{font-size:var(--t-xs);color:var(--ink-3);margin-top:var(--s3);display:flex;gap:6px;align-items:center}
+
+/* side boxes */
+aside{display:flex;flex-direction:column;gap:var(--s5)}
+.box{border:1px solid var(--rule);padding:var(--s4) var(--s4) var(--s3);background:var(--sheet)}
+.big{font-size:var(--t-3xl);font-weight:600;line-height:1;letter-spacing:-.03em;font-stretch:88%;display:flex;align-items:baseline;gap:10px}
+.big small{font-size:var(--t-md);letter-spacing:0;font-weight:500;color:var(--ink-2);font-stretch:100%}
+.gauge{height:10px;border:1px solid var(--rule);margin:var(--s3) 0 var(--s2);position:relative}
+.gauge i{position:absolute;inset:0 47% 0 0;background:var(--ink)}
+.gauge b{position:absolute;top:-4px;bottom:-4px;left:80%;border-left:1px dashed var(--ink-3)}
+.row{display:flex;justify-content:space-between;gap:var(--s3);font-size:var(--t-sm);padding:6px 0;border-bottom:1px dotted var(--leader)}
+.row:last-child{border-bottom:0}
+.row .v{font-weight:600;white-space:nowrap}
+.row .v.cr{color:var(--credit)}
+.row .v.db{color:var(--debit-ink)}
+.notice{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:8px 0;border-bottom:1px dotted var(--leader);font-size:var(--t-sm)}
+.notice:last-child{border-bottom:0}
+.notice svg{margin-top:2px}
+.notice.hot svg{color:var(--debit)}
+.notice p{color:var(--ink-2);font-size:var(--t-xs)}
+.notice .acts{justify-content:flex-start;margin-top:4px}
+
+/* generic views */
+.toolbar{display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;margin:var(--s4) 0}
+.search{border:1px solid var(--rule);background:var(--sheet);padding:6px 10px;font:inherit;font-size:var(--t-sm);color:var(--ink);min-width:240px}
+.search::placeholder{color:var(--ink-3)}
+.chip{border:1px solid var(--leader);padding:4px 10px;font-size:var(--t-xs)}
+.chip[aria-pressed="true"]{border-color:var(--ink);background:var(--ink);color:var(--paper)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--s6)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:0 var(--s4)}
+.figure{font-size:40px;font-weight:600;letter-spacing:-.02em;font-stretch:88%;line-height:1.05}
+.switch{width:36px;height:20px;border:1px solid var(--rule);position:relative;display:inline-block;flex:none}
+.switch i{position:absolute;top:2px;left:2px;width:14px;height:14px;background:var(--ink-3);transition:transform .16s cubic-bezier(.2,.8,.2,1)}
+.switch[aria-checked="true"]{background:var(--credit-wash);border-color:var(--credit)}
+.switch[aria-checked="true"] i{transform:translateX(16px);background:var(--credit)}
+.field{display:flex;align-items:center;gap:var(--s2);font-size:var(--t-sm)}
+.field input{width:64px;border:1px solid var(--rule);background:var(--sheet);color:var(--ink);font:inherit;padding:4px 6px;text-align:right}
+.hint{font-size:var(--t-xs);color:var(--ink-3)}
+.pill-ok{color:var(--credit);font-weight:600;font-size:var(--t-xs)}
+.pill-bad{color:var(--debit-ink);font-weight:600;font-size:var(--t-xs)}
+.report{border:1px solid var(--rule);background:var(--sheet);padding:var(--s6)}
+.report h1{margin-bottom:4px}
+.split{display:flex;height:22px;border:1px solid var(--rule);margin:var(--s2) 0}
+.split span{display:block;height:100%}
+.empty{padding:var(--s6) var(--s4);text-align:center;color:var(--ink-2);font-size:var(--t-sm)}
+
+/* tray flyout */
+.taskbar{position:fixed;right:var(--s5);bottom:var(--s5);z-index:20;display:flex;flex-direction:column;align-items:flex-end;gap:var(--s3)}
+.tray-btn{background:var(--ink);color:var(--paper);padding:8px 14px;font-size:var(--t-sm);display:flex;gap:8px;align-items:center;box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.flyout{width:360px;background:var(--paper);border:1px solid var(--rule);box-shadow:0 14px 40px rgba(0,0,0,.22);display:none;transform-origin:bottom right}
+.flyout.on{display:block;animation:pop .2s cubic-bezier(.16,1,.3,1)}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.fly-h{padding:var(--s4);border-bottom:2px solid var(--rule)}
+.fly-b{padding:var(--s3) var(--s4)}
+.fly-f{display:flex;gap:var(--s2);padding:var(--s3) var(--s4);border-top:1px solid var(--rule);background:var(--paper-2)}
+.toast{position:fixed;right:var(--s5);top:72px;width:360px;background:var(--paper);border:1px solid var(--rule);box-shadow:0 14px 40px rgba(0,0,0,.18);padding:var(--s4);z-index:30;display:none}
+.toast.on{display:block;animation:pop .2s cubic-bezier(.16,1,.3,1)}
+.toast h3{font-size:var(--t-md);font-weight:600;margin-bottom:4px;display:flex;gap:8px;align-items:center}
+.toast h3 svg{color:var(--debit)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13Z"/><path d="M8 6.5v3.2M8 11.6v.1"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.8A5.5 5.5 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8Z"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 16 16"><path d="M5.5 2v3.5M10.5 2v3.5M3.5 5.5h9v2a4.5 4.5 0 0 1-9 0Z M8 12v2.5"/></symbol>
+  <symbol id="i-bat" viewBox="0 0 16 16"><rect x="1.5" y="4.5" width="11.5" height="7"/><path d="M14.5 7v2"/><path d="M3.5 6.5v3h4.5v-3Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8v.1"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand">Battery&nbsp;Monitor</div>
+  <nav class="nav" aria-label="Sections">
+    <button data-v="statement" aria-current="page">Statement</button>
+    <button data-v="apps">Processes <span class="n">142</span></button>
+    <button data-v="sleep">Sleep <span class="n">6 this wk</span></button>
+    <button data-v="health">Health <span class="n">91%</span></button>
+    <button data-v="startup">Startup <span class="n">14</span></button>
+    <button data-v="charging">Charging</button>
+    <button data-v="rules">Rules <span class="n flag">2</span></button>
+    <button data-v="reports">Reports</button>
+  </nav>
+  <div class="top-r">
+    <span class="tag hid">Sample data</span>
+    <span class="live" title="Updated 17:30:12, every 30 seconds"><span class="dot"></span>Live</span>
+    <button class="ghost" id="tray" aria-expanded="false" aria-controls="fly"><svg class="i"><use href="#i-bat"/></svg>Tray flyout</button>
+    <button class="ghost" id="toast-btn">Alert</button>
+    <button class="ghost" id="theme" aria-label="Switch light or dark theme"><svg class="i"><use href="#i-moon"/></svg>Theme</button>
+  </div>
+</header>
+
+<!-- ============ STATEMENT ============ -->
+<section class="view on" id="v-statement" aria-labelledby="st-h">
+  <div>
+    <div class="period">
+      <div><h1 id="st-h">Wed 2 Dec · <span id="st-range">00:00 – 17:30</span></h1></div>
+      <div class="seg" role="group" aria-label="Period">
+        <button aria-pressed="false" data-r="hour">Hour</button><button aria-pressed="true" data-r="day">Day</button><button aria-pressed="false" data-r="week">Week</button><button aria-pressed="false" data-r="custom">Custom</button>
+      </div>
+    </div>
+
+    <div class="bal-wrap">
+      <div class="bal-legend">
+        <span><i class="sw db"></i>Draining</span><span><i class="sw cr"></i>Charging</span><span><i class="sw sl"></i>Asleep</span><span><i class="sw fc"></i>Forecast</span>
+        <span class="muted" style="margin-left:auto">Drag across the line to itemise any span</span>
+      </div>
+      <svg id="bal" role="img" aria-label="Battery balance from 00:00 to 17:30. Lowest point 22 percent at 15:00, now 53 percent."></svg>
+      <div class="sel-info" aria-live="polite">
+        <span id="sel-text"></span>
+        <button class="link" id="sel-reset">Show whole day</button>
+      </div>
+    </div>
+
+    <table id="stmt" aria-describedby="est-note">
+      <caption class="sr">Energy drawn from the battery, itemised by app</caption>
+      <thead><tr>
+        <th scope="col">Item</th>
+        <th scope="col" class="r">Running, whole day</th>
+        <th scope="col" class="r">CPU, whole day</th>
+        <th scope="col" class="r" aria-sort="descending"><button>Energy <svg class="i"><use href="#i-sort"/></svg></button></th>
+        <th scope="col" class="r">Share</th>
+        <th scope="col" class="r"><span class="sr">Actions</span></th>
+      </tr></thead>
+      <tbody id="stmt-body"></tbody>
+    </table>
+    <p class="est" id="est-note"><svg class="i"><use href="#i-info"/></svg>Totals are measured at the battery. Per-app lines are estimates, split by CPU, disk, network and GPU use. Sample data.</p>
+  </div>
+
+  <aside>
+    <div class="box">
+      <h2 class="cap">Balance now</h2>
+      <div class="big">53%<small>on battery</small></div>
+      <div class="gauge" aria-hidden="true"><i></i><b title="80% charge limit"></b></div>
+      <div class="row"><span>Draw</span><span class="v">9.4 W</span></div>
+      <div class="row"><span>Time left at this rate</span><span class="v">~2 h 55 m</span></div>
+      <div class="row"><span>If you close Java + Teams</span><span class="v cr">+1 h 55 m</span></div>
+      <div class="row"><span>Your usual at 17:00</span><span class="v">4.5 W</span></div>
+    </div>
+    <div class="box">
+      <h2 class="cap">Notices</h2>
+      <div class="notice hot"><svg class="i"><use href="#i-warn"/></svg><div><b>find.exe stuck for 4 h 17 m</b><p>Scanning the whole drive at 98% CPU. <span id="find-day">22</span>% of today's drain.</p><div class="acts"><button class="btn" data-goto="find">Show line</button></div></div></div>
+      <div class="notice hot"><svg class="i"><use href="#i-warn"/></svg><div><b>Draining 2.1× your usual for 17:00</b><p>New since 17:20: java.exe (PID 16892).</p></div></div>
+      <div class="notice"><svg class="i"><use href="#i-moon"/></svg><div><b>Woken twice overnight</b><p>Wi-Fi adapter at 02:14 and 04:51. 6% lost asleep.</p><div class="acts"><button class="btn" data-v2="sleep">Open sleep</button></div></div></div>
+    </div>
+    <div class="box">
+      <h2 class="cap">Screen · today</h2>
+      <div class="split" aria-hidden="true"><span style="width:83%;background:var(--ink)"></span><span style="width:12%;background:var(--ink-3)"></span><span style="width:5%;background:repeating-linear-gradient(135deg,var(--ink) 0 1px,transparent 1px 5px);opacity:.5"></span></div>
+      <div class="row"><span>Screen on · 6 h 12 m</span><span class="v">83% of drain</span></div>
+      <div class="row"><span>Screen off, awake · 1 h 03 m</span><span class="v">12%</span></div>
+      <div class="row"><span>Asleep · 7 h 00 m</span><span class="v">5%</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ APPS & PROCESSES ============ -->
+<section class="view" id="v-apps" aria-labelledby="ap-h">
+  <div>
+    <div class="period"><div><h1 id="ap-h">Apps &amp; processes</h1><p class="lbl">Every process, including hidden, elevated and Windows services</p></div>
+      <div class="seg" role="group" aria-label="Period"><button aria-pressed="true">Now</button><button aria-pressed="false">Today</button><button aria-pressed="false">7 days</button></div></div>
+    <div class="toolbar">
+      <input class="search" id="ap-q" type="search" placeholder="Filter by name, PID or service" aria-label="Filter processes">
+      <div role="group" aria-label="Process type" style="display:flex;gap:6px" id="ap-chips">
+        <button class="chip" aria-pressed="true" data-f="all">All 142</button><button class="chip" aria-pressed="false" data-f="app">Apps 23</button><button class="chip" aria-pressed="false" data-f="bg">Background 58</button><button class="chip" aria-pressed="false" data-f="svc">Services 61</button><button class="chip" aria-pressed="false" data-f="hid">Hidden 9</button><button class="chip" aria-pressed="false" data-f="elev">Elevated 17</button>
+      </div>
+    </div>
+    <table>
+      <caption class="sr">Process tree with current power draw</caption>
+      <thead><tr><th scope="col">Process</th><th scope="col">Type</th><th scope="col" class="r">PID</th><th scope="col" class="r">CPU</th><th scope="col" class="r">Memory</th><th scope="col" class="r" aria-sort="descending">Power now</th><th scope="col" class="r"><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="ap-body"></tbody>
+    </table>
+    <div class="empty" id="ap-empty" hidden>No process matches this filter. <button class="link" id="ap-clear">Clear the filter</button></div>
+    <p class="est"><svg class="i"><use href="#i-info"/></svg>Elevated and system processes are read by the background service, so nothing is hidden. Sample data.</p>
+  </div>
+  <aside>
+    <div class="box"><h2 class="cap">Selected · find.exe</h2>
+      <div class="kv" style="font-size:var(--t-sm);row-gap:6px">
+        <span class="muted">Path</span><span>C:\Program Files\Git\usr\bin\find.exe</span>
+        <span class="muted">Command</span><span>find / -path *fs/fspath/fspath.go</span>
+        <span class="muted">Parent</span><span>bash.exe (23132) · Git Bash</span>
+        <span class="muted">Started</span><span>13:13 · running 4 h 17 m</span>
+        <span class="muted">CPU time</span><span>3 h 36 m</span>
+        <span class="muted">Disk read</span><span>41.2 GB</span>
+        <span class="muted">Power now</span><span class="pill-bad">4.3 W</span>
+      </div>
+      <div class="acts" style="justify-content:flex-start;margin-top:var(--s4)"><button class="btn">Suspend</button><button class="btn">Add auto-kill rule</button><button class="btn kill">Kill</button></div>
+    </div>
+    <div class="box"><h2 class="cap">Tags</h2>
+      <div class="row"><span><span class="tag hid">Hidden</span></span><span class="muted">No window, not in Task Manager's Apps list</span></div>
+      <div class="row"><span><span class="tag svc">Service</span></span><span class="muted">Runs inside svchost; named by service</span></div>
+      <div class="row"><span><span class="tag elev">Elevated</span></span><span class="muted">Runs as admin or SYSTEM</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ SLEEP ============ -->
+<section class="view" id="v-sleep" aria-labelledby="sl-h">
+  <div>
+    <div class="period"><div><h1 id="sl-h">Sleep</h1><p class="lbl">Classic S3 sleep: no app runs while asleep. Drain comes from the hardware and from wakes.</p></div>
+      <div class="seg" role="group" aria-label="Period"><button aria-pressed="false">Day</button><button aria-pressed="true">Week</button><button aria-pressed="false">Month</button></div></div>
+    <h2 class="cap" style="margin-top:var(--s5)">Lost per night</h2>
+    <svg id="sleepbars" width="100%" height="150" viewBox="0 0 900 150" role="img" aria-label="Percent lost per sleep this week. Two nights with wakes lost 6 and 9 percent; the rest lost 0 to 2 percent."></svg>
+    <table style="margin-top:var(--s4)">
+      <caption class="sr">Sleep sessions this week</caption>
+      <thead><tr><th scope="col">Went to sleep</th><th scope="col" class="r">Asleep</th><th scope="col" class="r">Lost</th><th scope="col" class="r">Per hour</th><th scope="col">Woken by</th><th scope="col">Ended by</th></tr></thead>
+      <tbody>
+        <tr class="flag"><td>Wed 2 Dec · 00:02</td><td class="r">7 h 00 m</td><td class="r">6%</td><td class="r">0.9%/h</td><td>Wi-Fi adapter (MT7921) ×2 · 02:14, 04:51</td><td>Lid opened</td></tr>
+        <tr><td>Tue 1 Dec · 13:40</td><td class="r">48 m</td><td class="r">0%</td><td class="r">0.0%/h</td><td class="muted">None</td><td>Power button</td></tr>
+        <tr><td>Mon 30 Nov · 23:51</td><td class="r">8 h 12 m</td><td class="r">2%</td><td class="r">0.2%/h</td><td class="muted">None</td><td>Lid opened</td></tr>
+        <tr class="flag"><td>Sun 29 Nov · 22:30</td><td class="r">9 h 05 m</td><td class="r">9%</td><td class="r">1.0%/h</td><td>Windows Update wake timer · 03:00</td><td>Lid opened</td></tr>
+        <tr><td>Sat 28 Nov · 18:10</td><td class="r">2 h 20 m</td><td class="r">1%</td><td class="r">0.4%/h</td><td class="muted">None</td><td>Keyboard</td></tr>
+        <tr><td>Fri 27 Nov · 23:58</td><td class="r">7 h 44 m</td><td class="r">2%</td><td class="r">0.3%/h</td><td class="muted">None</td><td>Lid opened</td></tr>
+        <tr class="tot"><td>This week</td><td class="r">35 h 09 m</td><td class="r">20%</td><td class="r">0.6%/h</td><td>3 wakes</td><td></td></tr>
+      </tbody>
+    </table>
+    <p class="note">A healthy sleep loses about 0.2–0.4%/h on this laptop. Nights with wakes lose 3–4× more. Sample data.</p>
+  </div>
+  <aside>
+    <div class="box"><h2 class="cap">Devices allowed to wake the laptop</h2>
+      <div class="row"><span>Wi-Fi · MediaTek MT7921<br><span class="hint">Woke it 2 times this week</span></span><button class="switch" role="switch" aria-checked="true" aria-label="Wi-Fi can wake the laptop"><i></i></button></div>
+      <div class="row"><span>HID keyboard</span><button class="switch" role="switch" aria-checked="true" aria-label="Keyboard can wake the laptop"><i></i></button></div>
+      <div class="row"><span>USB mouse receiver</span><button class="switch" role="switch" aria-checked="true" aria-label="Mouse can wake the laptop"><i></i></button></div>
+      <p class="hint" style="margin-top:8px">Turning one off asks for confirmation and can be turned back on here.</p>
+    </div>
+    <div class="box"><h2 class="cap">Wake timers</h2>
+      <div class="row"><span>Windows Update · UpdateOrchestrator<br><span class="hint">Daily 03:00</span></span><button class="btn">Block</button></div>
+      <div class="row"><span>Lenovo Vantage · Maintenance<br><span class="hint">Weekly, Sun 02:00</span></span><button class="btn">Block</button></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ HEALTH ============ -->
+<section class="view" id="v-health" aria-labelledby="he-h">
+  <div>
+    <div class="period"><div><h1 id="he-h">Battery health</h1><p class="lbl">From Windows' battery report, read daily</p></div></div>
+    <div class="grid2" style="margin-top:var(--s5)">
+      <div><div class="row"><span><b>Capacity left</b></span><span class="v">91% of original</span></div>
+        <div class="row"><span>Full charge now</span><span class="v">51,870 mWh</span></div>
+        <div class="row"><span>Designed for</span><span class="v">57,000 mWh</span></div>
+        <div class="row"><span>Charge cycles</span><span class="v">312</span></div>
+        <div class="row"><span>Lost in the last 6 months</span><span class="v db">−3.1%</span></div>
+      </div>
+      <div><h2 class="cap">Capacity over 12 months</h2><svg id="health" width="100%" height="180" viewBox="0 0 520 180" role="img" aria-label="Capacity fell from 97 percent to 91 percent over 12 months"></svg></div>
+    </div>
+    <p class="note">Wear is normal for 312 cycles. Time spent at 100% on the charger speeds it up; see Charging.</p>
+    <h2 style="margin-top:var(--s6)">Readings</h2>
+    <table><thead><tr><th scope="col">Month</th><th scope="col" class="r">Full charge</th><th scope="col" class="r">Of design</th><th scope="col" class="r">Cycles</th><th scope="col" class="r">Change</th></tr></thead><tbody>
+      <tr><td>December</td><td class="r">51,870 mWh</td><td class="r">91.0%</td><td class="r">312</td><td class="r">−0.6%</td></tr>
+      <tr><td>November</td><td class="r">52,210 mWh</td><td class="r">91.6%</td><td class="r">296</td><td class="r">−0.8%</td></tr>
+      <tr class="flag"><td>October · heavy use at 100%</td><td class="r">52,670 mWh</td><td class="r">92.4%</td><td class="r">279</td><td class="r">−1.0%</td></tr>
+      <tr><td>September</td><td class="r">52,950 mWh</td><td class="r">92.9%</td><td class="r">263</td><td class="r">−0.6%</td></tr>
+      <tr><td>August</td><td class="r">53,300 mWh</td><td class="r">93.5%</td><td class="r">248</td><td class="r">−0.6%</td></tr>
+    </tbody></table>
+    <p class="note">Sample data.</p>
+  </div>
+  <aside><div class="box"><h2 class="cap">Battery</h2>
+    <div class="row"><span>Model</span><span class="v">LNV-5B11E24665</span></div>
+    <div class="row"><span>Chemistry</span><span class="v">Li-polymer</span></div>
+    <div class="row"><span>Last report</span><span class="v">Today 09:00</span></div>
+  </div></aside>
+</section>
+
+<!-- ============ STARTUP ============ -->
+<section class="view" id="v-startup" aria-labelledby="su-h">
+  <div>
+    <div class="period"><div><h1 id="su-h">Startup</h1><p class="lbl">Programs, tasks and services that start with Windows, with what they cost over 7 days</p></div></div>
+    <table style="margin-top:var(--s5)">
+      <caption class="sr">Startup items</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Starts from</th><th scope="col" class="r" aria-sort="descending">Energy, 7 days</th><th scope="col" class="r">Per day</th><th scope="col" class="r">Starts with Windows</th></tr></thead>
+      <tbody id="su-body"></tbody>
+    </table>
+    <p class="est"><svg class="i"><use href="#i-info"/></svg>Turning an item off is done by the background service and can be turned back on here. Sample data.</p>
+    <h2 style="margin-top:var(--s6)">Recent changes</h2>
+    <table><thead><tr><th scope="col">When</th><th scope="col">Item</th><th scope="col">Change</th><th scope="col" class="r">Saved since</th><th scope="col" class="r"><span class="sr">Undo</span></th></tr></thead><tbody>
+      <tr><td>Mon 30 Nov · 09:12</td><td>OneDrive</td><td>Stopped starting with Windows</td><td class="r">0.3 Wh</td><td class="r"><button class="btn">Turn back on</button></td></tr>
+      <tr><td>Thu 26 Nov · 18:40</td><td>Adobe Updater · scheduled task</td><td>Disabled</td><td class="r">1.2 Wh</td><td class="r"><button class="btn">Turn back on</button></td></tr>
+    </tbody></table>
+    <h2 style="margin-top:var(--s6)">Last boot</h2>
+    <table><thead><tr><th scope="col">Today 07:02</th><th scope="col" class="r">Ready after</th><th scope="col" class="r">Energy in first 10 min</th></tr></thead><tbody>
+      <tr><td>Windows to desktop</td><td class="r">38 s</td><td class="r">1.1 Wh</td></tr>
+      <tr class="flag"><td>Microsoft Teams</td><td class="r">+21 s</td><td class="r">0.6 Wh</td></tr>
+      <tr><td>Everything else</td><td class="r">+14 s</td><td class="r">0.5 Wh</td></tr>
+    </tbody></table>
+    <p class="note">Sample data.</p>
+  </div>
+  <aside><div class="box"><h2 class="cap">If you turn off the flagged items</h2><div class="row"><span>More battery per day</span><span class="v cr">+38 min</span></div><div class="row"><span>Flagged items</span><span class="v">Teams, OpenCode, Brave task</span></div></div></aside>
+</section>
+
+<!-- ============ CHARGING ============ -->
+<section class="view" id="v-charging" aria-labelledby="ch-h">
+  <div>
+    <div class="period"><div><h1 id="ch-h">Charging habits</h1><p class="lbl">How you charge, and what it does to the battery</p></div>
+      <div class="seg" role="group" aria-label="Period"><button aria-pressed="true">Week</button><button aria-pressed="false">Month</button></div></div>
+    <div class="grid2" style="margin-top:var(--s5)">
+      <div><div class="row"><span><b>Plugged in at 95% or more</b></span><span class="v db">31 h this week</span></div>
+        <div class="row"><span>Deep drains below 10%</span><span class="v">1</span></div>
+        <div class="row"><span>Charge sessions</span><span class="v">11</span></div>
+        <div class="row"><span>Usual range</span><span class="v">22% → 100%</span></div>
+        <div class="row"><span>Charging speed, average</span><span class="v">38 W · 1 h 12 m to 90%</span></div>
+      </div>
+      <div><h2 class="cap">Time spent at each charge level</h2><svg id="hist" width="100%" height="190" viewBox="0 0 520 190" role="img" aria-label="Most time is spent between 90 and 100 percent"></svg></div>
+    </div>
+    <h2 style="margin-top:var(--s6)">Charge sessions</h2>
+    <table><thead><tr><th scope="col">Plugged in</th><th scope="col" class="r">From</th><th scope="col" class="r">To</th><th scope="col" class="r">On charger</th><th scope="col" class="r">At 95%+</th></tr></thead><tbody>
+      <tr><td>Wed 2 Dec · 15:00</td><td class="r">22%</td><td class="r">75%</td><td class="r">1 h 00 m</td><td class="r">0 m</td></tr>
+      <tr><td>Wed 2 Dec · 08:00</td><td class="r">70%</td><td class="r">100%</td><td class="r">1 h 00 m</td><td class="r">12 m</td></tr>
+      <tr class="flag"><td>Tue 1 Dec · 18:20</td><td class="r">31%</td><td class="r">100%</td><td class="r">14 h 40 m</td><td class="r">13 h 25 m</td></tr>
+      <tr class="flag"><td>Mon 30 Nov · 19:05</td><td class="r">44%</td><td class="r">100%</td><td class="r">12 h 50 m</td><td class="r">12 h 05 m</td></tr>
+      <tr><td>Mon 30 Nov · 12:10</td><td class="r">9%</td><td class="r">88%</td><td class="r">1 h 05 m</td><td class="r">0 m</td></tr>
+    </tbody></table>
+    <p class="note">Sample data.</p>
+    <div class="box" style="margin-top:var(--s6)"><h2 class="cap">Recommendation</h2><p>You keep the laptop at 100% on the charger for long stretches. Turning on <b>Conservation Mode</b> in Lenovo Vantage holds the charge at about 80% while plugged in and slows wear.</p><div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn pri">Open Lenovo Vantage</button><button class="btn">Remind me next week</button></div></div>
+  </div>
+  <aside><div class="box"><h2 class="cap">Charge alerts</h2>
+    <div class="row"><span>Tell me at 80% when charging</span><button class="switch" role="switch" aria-checked="true" aria-label="Alert at 80 percent"><i></i></button></div>
+    <div class="row"><span>Tell me at 20% on battery</span><button class="switch" role="switch" aria-checked="true" aria-label="Alert at 20 percent"><i></i></button></div>
+  </div></aside>
+</section>
+
+<!-- ============ RULES ============ -->
+<section class="view" id="v-rules" aria-labelledby="ru-h">
+  <div>
+    <div class="period"><div><h1 id="ru-h">Rules &amp; alerts</h1><p class="lbl">What the monitor watches for, and what it may do on its own</p></div></div>
+    <h2 style="margin-top:var(--s6)">Stuck processes</h2>
+    <table>
+      <thead><tr><th scope="col">Process</th><th scope="col">When</th><th scope="col">Then</th><th scope="col" class="r">Fired</th><th scope="col" class="r">On</th></tr></thead>
+      <tbody>
+        <tr><td>Any process</td><td>Above 15% CPU for 5 min</td><td>Notify me</td><td class="r">4 this week</td><td class="r"><button class="switch" role="switch" aria-checked="true" aria-label="Rule on"><i></i></button></td></tr>
+        <tr><td>find.exe</td><td>Running over 10 min and above 10% CPU</td><td class="pill-bad">Stop it automatically</td><td class="r">New</td><td class="r"><button class="switch" role="switch" aria-checked="true" aria-label="Rule on"><i></i></button></td></tr>
+        <tr><td>java.exe · Gradle daemon</td><td>Idle for 30 min</td><td class="pill-bad">Stop it automatically</td><td class="r">2 this week</td><td class="r"><button class="switch" role="switch" aria-checked="false" aria-label="Rule off"><i></i></button></td></tr>
+      </tbody>
+    </table>
+    <div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn">Add rule</button></div>
+
+    <h2 style="margin-top:var(--s6)">When unplugged</h2>
+    <table><tbody>
+      <tr><td>Switch power plan to Battery saver</td><td class="r"><button class="switch" role="switch" aria-checked="true" aria-label="Switch power plan"><i></i></button></td></tr>
+      <tr><td>Suspend Microsoft Teams, resume on AC</td><td class="r"><button class="switch" role="switch" aria-checked="false" aria-label="Suspend Teams"><i></i></button></td></tr>
+      <tr><td>Stop Java build daemons</td><td class="r"><button class="switch" role="switch" aria-checked="true" aria-label="Stop Java daemons"><i></i></button></td></tr>
+      <tr><td>Lower screen refresh rate to 60 Hz</td><td class="r"><button class="switch" role="switch" aria-checked="true" aria-label="Lower refresh rate"><i></i></button></td></tr>
+    </tbody></table>
+
+    <h2 style="margin-top:var(--s6)">Alerts</h2>
+    <table><tbody>
+      <tr><td>Drain is faster than</td><td class="r"><span class="field" style="justify-content:flex-end"><input value="15" aria-label="Percent per hour"> %/h</span></td></tr>
+      <tr><td>Drain is more than your usual for this hour by</td><td class="r"><span class="field" style="justify-content:flex-end"><input value="1.5" aria-label="Times usual"> ×</span></td></tr>
+      <tr><td>Sleep loses more than</td><td class="r"><span class="field" style="justify-content:flex-end"><input value="3" aria-label="Percent per night"> % a night</span></td></tr>
+      <tr><td>Daily summary</td><td class="r"><span class="field" style="justify-content:flex-end"><input value="21:00" aria-label="Summary time"></span></td></tr>
+    </tbody></table>
+    <p class="note">Sample data.</p>
+  </div>
+  <aside>
+    <div class="box"><h2 class="cap">Never touched automatically</h2>
+      <div class="row"><span>Windows system processes</span><span class="hint">Locked</span></div>
+      <div class="row"><span>explorer.exe</span><button class="btn">Remove</button></div>
+      <div class="row"><span>claude.exe</span><button class="btn">Remove</button></div>
+      <div class="row"><span>rclone.exe</span><button class="btn">Remove</button></div>
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn">Add</button></div>
+    </div>
+    <div class="box"><h2 class="cap">Recent automatic actions</h2>
+      <div class="row"><span>Stopped java.exe 11804 · idle 30 min</span><span class="hint">Mon 18:42</span></div>
+      <div class="row"><span>Power plan → Battery saver</span><span class="hint">Today 16:00</span></div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============ REPORTS ============ -->
+<section class="view" id="v-reports" aria-labelledby="re-h">
+  <div>
+    <div class="period"><div><h1 id="re-h">Reports</h1><p class="lbl">Sent every Monday at 09:00. Daily summary at 21:00.</p></div>
+      <div class="acts"><button class="btn"><svg class="i"><use href="#i-dl"/></svg>Export CSV</button><button class="btn pri">Open full report</button></div></div>
+    <article class="report" style="margin-top:var(--s5)">
+      <h1>Week of 23 – 29 Nov</h1><p class="muted">Statement summary · sample data</p>
+      <div class="grid2" style="margin-top:var(--s5)">
+        <div>
+          <div class="row"><span>Drawn from battery</span><span class="v">212 Wh</span></div>
+          <div class="row"><span>Average drain on battery</span><span class="v">11.8%/h</span></div>
+          <div class="row"><span>Lost while asleep</span><span class="v">20% over 6 sleeps</span></div>
+          <div class="row"><span>Unusual drain events</span><span class="v db">3</span></div>
+          <div class="row"><span>Health</span><span class="v">91% (−0.2%)</span></div>
+        </div>
+        <div><h2 class="cap">Top lines</h2>
+          <div class="row"><span>Screen &amp; idle baseline</span><span class="v">29%</span></div>
+          <div class="row"><span>Brave · 19 processes</span><span class="v">17%</span></div>
+          <div class="row"><span>Java · build daemons</span><span class="v">14%</span></div>
+          <div class="row"><span>Microsoft Teams</span><span class="v">9%</span></div>
+          <div class="row"><span>find.exe (stuck, Wed)</span><span class="v db">6%</span></div>
+        </div>
+      </div>
+    </article>
+  </div>
+  <aside><div class="box"><h2 class="cap">Past reports</h2>
+    <div class="row"><span>16 – 22 Nov</span><button class="link">Open</button></div>
+    <div class="row"><span>9 – 15 Nov</span><button class="link">Open</button></div>
+    <div class="row"><span>2 – 8 Nov</span><button class="link">Open</button></div>
+  </div></aside>
+</section>
+
+<!-- tray -->
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <h3><svg class="i"><use href="#i-warn"/></svg>Draining 2.1× your usual</h3>
+  <p class="muted" style="font-size:var(--t-sm)">java.exe (PID 16892) started at 17:20 and draws 1.6 W. About 25 min of battery lost if it keeps running.</p>
+  <div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn pri" data-v2="apps">Show process</button><button class="btn" id="toast-x">Dismiss</button></div>
+</div>
+<div class="taskbar">
+  <div class="flyout" id="fly" role="dialog" aria-label="Battery Monitor tray">
+    <div class="fly-h"><div class="big" style="font-size:44px">53%<small>−9.4 W · ~2 h 55 m left</small></div><div class="gauge" aria-hidden="true"><i></i><b></b></div></div>
+    <div class="fly-b"><h2 class="cap">Using the most right now</h2><div id="fly-list"></div></div>
+    <div class="fly-f"><button class="btn pri" id="fly-open">Open statement</button><button class="btn">Pause monitoring</button></div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const CAP=51.87; // Wh full charge
+const PCT_WH=CAP/100;
+// balance points (hour, %)
+const P=[[0,80],[7,74],[8,70],[9,100],[13,52],[15,22],[16,75],[17.5,53]];
+const NOW=17.5;
+const pctAt=h=>{for(let i=1;i<P.length;i++){if(h<=P[i][0]){const[a,pa]=P[i-1],[b,pb]=P[i];return pa+(pb-pa)*(h-a)/(b-a)}}return P[P.length-1][1]};
+const stateAt=h=>h<7?'sleep':(h>=8&&h<9)||(h>=15&&h<16)?'charge':'drain';
+
+// apps with weights per drain hour
+const APPS=[
+ {id:'find',name:'find.exe',meta:'Git usr/bin · stuck',w:h=>h>=13.2?0.95:0,flag:true,run:'4 h 17 m',cpu:'3 h 36 m',kids:[['find.exe 28108','under bash.exe 23132',1]]},
+ {id:'java',name:'Java',meta:'2 build daemons',w:h=>h>=17?0.55:0,run:'2 h 31 m',cpu:'1 h 01 m',kids:[['java.exe 14312','Gradle daemon · 2.7 GB',.6],['java.exe 16892','Gradle daemon · 1.8 GB',.4]]},
+ {id:'brave',name:'Brave',meta:'19 processes',w:()=>.16,run:'8 h 02 m',cpu:'54 m',kids:[['Tab renderers ×14','',.55],['GPU process','',.25],['Extensions ×3','',.12],['Browser','',.08]]},
+ {id:'teams',name:'Microsoft Teams',meta:'',w:()=>.10,run:'9 h 40 m',cpu:'38 m',kids:[['ms-teams.exe 14424','',.7],['msedgewebview2 ×4','',.3]]},
+ {id:'claude',name:'Claude',meta:'2 processes',w:()=>.08,run:'6 h 10 m',cpu:'41 m',kids:[['claude.exe 16600','',.55],['claude.exe 23988','',.45]]},
+ {id:'svc',name:'Windows services',meta:'svchost ×61',w:()=>.06,run:'—',cpu:'22 m',kids:[['Windows Update · wuauserv','svchost 4120',.45],['Windows Search · WSearch','SearchIndexer',.3],['Telemetry · DiagTrack','svchost 3008',.25]]},
+ {id:'oc',name:'OpenCode',meta:'2 processes',w:()=>.04,run:'5 h 02 m',cpu:'24 m',kids:[['opencode-cli.exe 26104','',.6],['OpenCode.exe 23148','',.4]]},
+ {id:'rclone',name:'rclone',meta:'dedupe · Mega',w:h=>h>=17.1?.05:h>=12.4?.03:0,run:'5 h 02 m',cpu:'9 m',kids:[['rclone.exe 16476','dedupe Mega-CEDGE:Work/Cedge',.9],['rclone.exe 19148','config · idle',.1]]},
+ {id:'misc',name:'Explorer, TrafficMonitor and 31 others',meta:'',w:()=>.06,run:'—',cpu:'31 m',kids:null},
+ {id:'base',name:'Screen & idle',meta:'display, Wi-Fi, chipset',w:()=>.32,run:'—',cpu:'—',kids:null},
+];
+const SLEEP_LINES=[{id:'hw',name:'Hardware while asleep',meta:'RAM refresh, standby'},{id:'wake',name:'Wakes · Wi-Fi adapter ×2',meta:'02:14, 04:51'}];
+
+function itemise(a,b){
+  const tot={};let drained=0,charged=0,slept=0;
+  for(let h=a;h<b-1e-9;h=Math.min(b,Math.floor(h*4+1e-6)/4+.25)){
+    const e=Math.min(b,Math.floor(h*4+1e-6)/4+.25),mid=(h+e)/2,d=(pctAt(h)-pctAt(e))*PCT_WH,s=stateAt(mid);
+    if(s==='charge'){charged+=-d;continue}
+    if(s==='sleep'){slept+=d;tot.hw=(tot.hw||0)+d*.6;tot.wake=(tot.wake||0)+d*.4;continue}
+    drained+=d;let ws=APPS.map(x=>x.w(mid)),sum=ws.reduce((p,c)=>p+c,0);
+    APPS.forEach((x,i)=>tot[x.id]=(tot[x.id]||0)+d*ws[i]/sum);
+  }
+  return {tot,drained,charged,slept,total:drained+slept};
+}
+const _e=itemise(13,15),FIND_EBB=Math.round(_e.tot.find/_e.total*100),_d=itemise(0,NOW),FIND_DAY=Math.round(_d.tot.find/_d.total*100);
+const fmtWh=v=>v<.05?'0.0 Wh':v.toFixed(1)+' Wh';
+const hm=h=>{const H=Math.floor(h),M=Math.round((h-H)*60);return String(H).padStart(2,'0')+':'+String(M).padStart(2,'0')};
+
+let SEL=[13,15];const OPEN=new Set(['java']);let killed=false,confirmId=null;
+function renderStmt(){
+  const r=itemise(SEL[0],SEL[1]),tb=$('#stmt-body');
+  const lines=[...APPS.map(x=>({...x,v:r.tot[x.id]||0})),...SLEEP_LINES.map(x=>({...x,v:r.tot[x.id]||0,sleep:true}))].filter(x=>x.v>.05).sort((a,b)=>b.v-a.v);
+  const max=Math.max(...lines.map(l=>l.v),1);let h='';
+  lines.forEach(l=>{l.rv=Math.round(l.v*10)/10;l.ex=r.total?l.v/r.total*100:0;l.sh=Math.floor(l.ex)});
+  {let left=100-lines.reduce((p,l)=>p+l.sh,0);[...lines].sort((a,b)=>(b.ex-b.sh)-(a.ex-a.sh)).slice(0,left).forEach(l=>l.sh++)}
+  const totR=Math.round(r.total*10)/10,rdiff=Math.round((totR-lines.reduce((p,l)=>p+l.rv,0))*10)/10;
+  if(!lines.length){tb.innerHTML=`<tr><td colspan="6" class="empty">Nothing drawn from the battery in this span. It was charging the whole time.</td></tr>`;return}
+  for(const l of lines){
+    const share=r.total?l.v/r.total*100:0,isFind=l.id==='find',flag=l.flag&&!killed,open=OPEN.has(l.id);
+    const name=l.kids?`<button class="tog" aria-expanded="${open}" data-t="${l.id}"><svg class="i"><use href="#i-chev"/></svg>${l.name}</button>`:`<span class="tog" style="padding-left:22px">${l.name}</span>`;
+    const acts=l.kids&&!['base','misc'].includes(l.id)&&!l.sleep?(isFind&&killed?`<span class="done">Stopped 17:31</span>`:`<div class="acts"><button class="btn">Suspend</button><button class="btn">Rule</button><button class="btn kill" data-k="${l.id}">Kill</button></div>`):'';
+    h+=`<tr class="${flag?'flag':''}" id="row-${l.id}"><td class="name"><div class="lead">${name}${l.meta?`<span class="${flag?'tag elev':'tag'}">${flag?'Stuck':l.meta}</span>`:''}</div></td><td class="r">${l.run||'—'}</td><td class="r">${l.cpu||'—'}</td><td class="r">${l.rv.toFixed(1)} Wh</td><td class="r"><span class="shbar" style="width:${Math.max(2,l.v/max*60)}px"></span>${l.sh}%</td><td class="r">${acts}</td></tr>`;
+    if(confirmId===l.id){const pid=l.id==='find'?'PID 28108':l.kids.length+' processes';h+=`<tr class="confirm"><td colspan="6"><div class="box" style="border:0;background:none;padding:0"><span>Stop <b>${l.name}</b> (${pid})? Anything unsaved in it is lost. It can't be undone.</span><button class="btn kill" style="margin-left:0" data-yes="${l.id}">Stop process</button><button class="btn" data-no>Cancel</button></div></td></tr>`}
+    if(open&&l.kids)for(const k of l.kids)h+=`<tr class="sub"><td class="name"><div class="lead">${k[0]}${k[1]?`<span class="muted" style="font-size:var(--t-xs)">${k[1]}</span>`:''}</div></td><td class="r"></td><td class="r"></td><td class="r">${fmtWh(l.v*k[2])}</td><td class="r">${Math.round(share*k[2])}%</td><td></td></tr>`;
+  }
+  if(rdiff)h+=`<tr class="sub"><td class="name">Rounding</td><td></td><td></td><td class="r">${rdiff>0?'+':''}${rdiff.toFixed(1)} Wh</td><td></td><td></td></tr>`;
+  if(r.charged>.05)h+=`<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(r.charged)}</td><td></td><td></td></tr>`;
+  h+=`<tr class="tot"><td>Total drawn from battery (measured)</td><td></td><td></td><td class="r">${totR.toFixed(1)} Wh</td><td class="r">100%</td><td></td></tr>`;
+  tb.innerHTML=h;
+}
+$('#stmt-body').addEventListener('click',e=>{
+  const t=e.target.closest('[data-t]');if(t){OPEN.has(t.dataset.t)?OPEN.delete(t.dataset.t):OPEN.add(t.dataset.t);renderStmt();return}
+  const k=e.target.closest('[data-k]');if(k){confirmId=k.dataset.k;renderStmt();$('[data-yes]')?.focus();return}
+  const y=e.target.closest('[data-yes]');if(y){if(y.dataset.yes==='find')killed=true;confirmId=null;renderStmt();return}
+  if(e.target.closest('[data-no]')){confirmId=null;renderStmt()}
+});
+
+// balance line svg
+const svg=$('#bal');let W=900;const H=210,PADL=34,PADR=12,PADT=12,PADB=26;
+const X=h=>PADL+(W-PADL-PADR)*h/24,Y=p=>PADT+(H-PADT-PADB)*(100-p)/100;
+function drawBal(){
+  W=svg.clientWidth||900;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const css=getComputedStyle(document.documentElement),ink=css.getPropertyValue('--ink'),cr=css.getPropertyValue('--credit'),db=css.getPropertyValue('--debit'),mu=css.getPropertyValue('--ink-3'),hair=css.getPropertyValue('--hair');
+  let s=`<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${ink}" stroke-width="1" opacity=".22"/></pattern></defs>`;
+  for(const p of [0,25,50,75,100])s+=`<line x1="${PADL}" x2="${W-PADR}" y1="${Y(p)}" y2="${Y(p)}" stroke="${hair}"/><text x="${PADL-6}" y="${Y(p)+4}" font-size="11" text-anchor="end" fill="${mu}">${p}</text>`;
+  s+=`<rect x="${X(0)}" y="${PADT}" width="${X(7)-X(0)}" height="${H-PADT-PADB}" fill="url(#hatch)"/><text x="${X(.2)}" y="${PADT+14}" font-size="11" fill="${mu}">Asleep 7 h · −6%</text>`;
+  if(SEL[0]>0||SEL[1]<NOW)s+=`<rect x="${X(SEL[0])}" y="${PADT}" width="${X(SEL[1])-X(SEL[0])}" height="${H-PADT-PADB}" fill="var(--sel)" stroke="${cr}" stroke-dasharray="3 3"/>`;
+  for(let i=1;i<P.length;i++){const[a,pa]=P[i-1],[b,pb]=P[i],st=stateAt((a+b)/2);s+=`<line x1="${X(a)}" y1="${Y(pa)}" x2="${X(b)}" y2="${Y(pb)}" stroke="${st==='charge'?cr:ink}" stroke-width="${st==='charge'?3.5:2}" stroke-linecap="round"/>`}
+  s+=`<line x1="${X(NOW)}" y1="${Y(53)}" x2="${X(NOW+2.92)}" y2="${Y(0)}" stroke="${mu}" stroke-width="2" stroke-dasharray="5 4"/><text x="${X(NOW+2.92)+8}" y="${Y(0)-6}" font-size="11" fill="${mu}">empty ~20:25</text>`;
+  s+=`<circle cx="${X(15)}" cy="${Y(22)}" r="5" fill="${db}"/><text x="${X(15)-10}" y="${Y(22)+18}" text-anchor="end" font-size="12" font-weight="600" fill="${db}">22% at 15:00 · find.exe ${FIND_EBB}% of this drop</text>`;
+  s+=`<circle cx="${X(9)}" cy="${Y(100)}" r="4" fill="${cr}"/><text x="${X(9)-8}" y="${Y(100)+4}" text-anchor="end" font-size="11" fill="${cr}">100% · 09:00</text>`;
+  s+=`<circle cx="${X(NOW)}" cy="${Y(53)}" r="5.5" fill="var(--paper)" stroke="${ink}" stroke-width="2.5"/><text x="${X(NOW)+9}" y="${Y(53)-8}" font-size="12" font-weight="600" fill="${ink}">53% now</text>`;
+  for(const h of [0,3,6,9,12,15,18,21,24])s+=`<text x="${X(h)}" y="${H-8}" font-size="11" text-anchor="${h===0?'start':h===24?'end':'middle'}" fill="${mu}">${String(h).padStart(2,'0')}:00</text>`;
+  svg.innerHTML=s;
+}
+let drag=null;
+const hAt=e=>{const r=svg.getBoundingClientRect();const h=(e.clientX-r.left-PADL*r.width/W)/((W-PADL-PADR)*r.width/W)*24;return Math.max(0,Math.min(NOW,Math.round(h*4)/4))};
+svg.addEventListener('pointerdown',e=>{drag=hAt(e);svg.setPointerCapture(e.pointerId)});
+svg.addEventListener('pointermove',e=>{if(drag===null)return;const h=hAt(e);if(Math.abs(h-drag)>=.25){SEL=[Math.min(drag,h),Math.max(drag,h)];drawBal()}});
+svg.addEventListener('pointerup',()=>{if(drag===null)return;drag=null;applySel()});
+function applySel(){
+  const whole=SEL[0]===0&&SEL[1]===NOW;const r=itemise(SEL[0],SEL[1]);
+  $('#st-range').textContent=`${hm(SEL[0])} – ${hm(SEL[1])}`;
+  $('#sel-text').innerHTML=whole?'<b>Whole day so far</b>':`<b>${hm(SEL[0])} – ${hm(SEL[1])}</b> · ${(pctAt(SEL[0])-pctAt(SEL[1])).toFixed(0)}% net · ${fmtWh(r.total)} drawn${r.charged>.05?` · +${fmtWh(r.charged)} charged`:''}`;
+  $('#sel-reset').hidden=whole;drawBal();renderStmt();
+}
+$('#sel-reset').onclick=()=>{SEL=[0,NOW];applySel()};
+svg.tabIndex=0;svg.addEventListener('keydown',e=>{ // keyboard alternative: arrows move a 1-hour window
+  if(!['ArrowLeft','ArrowRight','Escape'].includes(e.key))return;e.preventDefault();
+  if(e.key==='Escape'){SEL=[0,NOW];applySel();return}
+  let a=SEL[1]-SEL[0]>=NOW-.01?NOW-1:SEL[0];a=Math.max(0,Math.min(NOW-1,a+(e.key==='ArrowLeft'?-1:1)*(SEL[1]-SEL[0]>=NOW-.01?0:1)));SEL=[a,a+1];applySel()});
+
+// period segmented control (mock: hour shows last hour)
+$$('#v-statement .seg button').forEach(b=>b.onclick=()=>{$$('#v-statement .seg button').forEach(x=>x.setAttribute('aria-pressed',x===b));const r=b.dataset.r;SEL=r==='hour'?[NOW-1,NOW]:[0,NOW];applySel()});
+$$('[data-goto]').forEach(b=>b.onclick=()=>{SEL=[13,15.5];applySel();const row=$('#row-find');row?.scrollIntoView({behavior:'smooth',block:'center'});row?.querySelector('[data-k]')?.focus()});
+
+// nav
+function show(v){$$('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));$$('.nav button').forEach(b=>b.toggleAttribute('aria-current',b.dataset.v===v));$$('.nav button[aria-current]').forEach(b=>b.setAttribute('aria-current','page'));window.scrollTo(0,0);if(v==='statement')drawBal()}
+$$('.nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));
+$$('[data-v2]').forEach(b=>b.onclick=()=>{show(b.dataset.v2);$('#toast').classList.remove('on')});
+
+// apps tree
+const PROCS=[
+ ['find.exe','bg',28108,'98%','18 MB','4.3 W',0,'hid',1],['bash.exe','bg',23132,'0%','6 MB','0.0 W',1,'hid'],
+ ['Java','app','—','21%','4.5 GB','2.8 W',0],['java.exe · Gradle daemon','bg',14312,'12%','2.7 GB','1.7 W',1],['java.exe · Gradle daemon','bg',16892,'9%','1.8 GB','1.1 W',1],
+ ['Brave','app','—','8%','2.1 GB','1.6 W',0],['Tab renderers ×14','bg','—','5%','1.4 GB','0.9 W',1],['GPU process','bg',15540,'2%','398 MB','0.4 W',1],['Extensions ×3','bg','—','1%','180 MB','0.2 W',1],
+ ['Microsoft Teams','app',14424,'4%','43 MB','0.9 W',0],
+ ['Claude','app','—','3%','1.5 GB','0.7 W',0],
+ ['svchost.exe · Windows Update (wuauserv)','svc',4120,'2%','62 MB','0.5 W',0,'elev'],['svchost.exe · Telemetry (DiagTrack)','svc',3008,'1%','24 MB','0.2 W',0,'elev'],['SearchIndexer.exe · Windows Search','svc',6204,'1%','48 MB','0.2 W',0,'elev'],
+ ['rclone.exe · dedupe Mega','bg',16476,'1%','74 MB','0.2 W',0,'hid'],['TrafficMonitor.exe','bg',5232,'1%','41 MB','0.1 W',0],
+ ['MsMpEng.exe · Defender','svc',2980,'0%','210 MB','0.1 W',0,'elev'],['LenovoVantageService.exe','svc',3312,'0%','36 MB','0.0 W',0,'elev'],
+];
+let apF='all';
+function renderApps(){
+  const q=$('#ap-q').value.trim().toLowerCase();let h='';
+  const rows=PROCS.filter(p=>(apF==='all'||p[1]===apF||p[7]===apF)&&(!q||(p[0]+' '+p[2]).toLowerCase().includes(q)));
+  for(const p of rows){const tags=[p[1]==='svc'?'<span class="tag svc">Service</span>':p[1]==='app'?'<span class="tag">App</span>':'<span class="tag">Background</span>',p[7]==='hid'?'<span class="tag hid">Hidden</span>':'',p[7]==='elev'?'<span class="tag elev">Elevated</span>':''].join(' ');
+    h+=`<tr class="${p[8]?'flag':''} ${p[6]?'sub':''}"><td class="name"><div class="lead">${p[6]?'':'<svg class="i" style="opacity:.5"><use href="#i-chev"/></svg>'}${p[0]}</div></td><td class="tags">${tags}</td><td class="r">${p[2]}</td><td class="r">${p[3]}</td><td class="r">${p[4]}</td><td class="r"><b>${p[5]}</b></td><td class="r">${p[1]==='svc'?'<button class="btn">Details</button>':'<div class="acts"><button class="btn">Suspend</button><button class="btn kill">Kill</button></div>'}</td></tr>`}
+  $('#ap-body').innerHTML=h;$('#ap-empty').hidden=rows.length>0;
+}
+$('#ap-q').oninput=renderApps;
+$$('#ap-chips .chip').forEach(c=>c.onclick=()=>{apF=c.dataset.f;$$('#ap-chips .chip').forEach(x=>x.setAttribute('aria-pressed',x===c));renderApps()});
+$('#ap-clear').onclick=()=>{$('#ap-q').value='';apF='all';$$('#ap-chips .chip').forEach(x=>x.setAttribute('aria-pressed',x.dataset.f==='all'));renderApps()};
+
+// startup
+const SU=[['Microsoft Teams','Run key · HKCU','9.8 Wh','1.4 Wh',true,1],['Lenovo Vantage','Service · auto','4.1 Wh','0.6 Wh',true,0],['OpenCode','Run key · HKCU','3.6 Wh','0.5 Wh',true,1],['TrafficMonitor','Startup folder','1.9 Wh','0.3 Wh',true,0],['Brave · background apps','Scheduled task · logon','1.7 Wh','0.2 Wh',true,1],['OneDrive','Run key · HKCU','0.9 Wh','0.1 Wh',false,0],['Tailscale','Service · auto','0.8 Wh','0.1 Wh',true,0]];
+$('#su-body').innerHTML=SU.map(s=>`<tr class="${s[5]?'flag':''}"><td>${s[0]}${s[5]?' <span class="tag elev">High cost</span>':''}</td><td class="muted">${s[1]}</td><td class="r">${s[2]}</td><td class="r">${s[3]}</td><td class="r"><button class="switch" role="switch" aria-checked="${s[4]}" aria-label="${s[0]} starts with Windows"><i></i></button></td></tr>`).join('');
+
+// switches
+document.addEventListener('click',e=>{const s=e.target.closest('.switch');if(s)s.setAttribute('aria-checked',s.getAttribute('aria-checked')!=='true')});
+
+// health chart
+(function(){const v=[97,96.7,96.4,95.9,95.2,94.6,94.1,93.5,92.9,92.4,91.6,91];const css=getComputedStyle(document.documentElement);let s='';const x=i=>40+i*42,y=p=>10+(100-p)*12.5;
+ [90,95,100].forEach(p=>s+=`<line x1="40" x2="512" y1="${y(p)}" y2="${y(p)}" stroke="var(--hair)"/><text x="32" y="${y(p)+4}" font-size="11" text-anchor="end" fill="var(--ink-3)">${p}%</text>`);
+ s+=`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${v.map((p,i)=>x(i)+','+y(p)).join(' ')}"/>`;
+ ['Jan','Mar','May','Jul','Sep','Nov'].forEach((m,i)=>s+=`<text x="${x(i*2)}" y="172" font-size="11" text-anchor="middle" fill="var(--ink-3)">${m}</text>`);
+ s+=`<circle cx="${x(11)}" cy="${y(91)}" r="4" fill="var(--ink)"/>`;$('#health').innerHTML=s})();
+// histogram
+(function(){const v=[1,2,3,4,5,6,7,8,12,31];let s='';v.forEach((h,i)=>{const bh=h*4.6;s+=`<rect x="${20+i*49}" y="${160-bh}" width="40" height="${bh}" fill="${i===9?'var(--debit)':'var(--ink)'}" opacity="${i===9?1:.75}"/><text x="${40+i*49}" y="178" font-size="11" text-anchor="middle" fill="var(--ink-3)">${i*10}–${i*10+10}</text>`});s+=`<text x="${40+9*49}" y="${160-31*4.6-6}" font-size="11" text-anchor="middle" font-weight="600" fill="var(--debit)">31 h</text>`;$('#hist').innerHTML=s})();
+
+// sleep bars
+(function(){const N=[['Fri',2,0],['Sat',1,0],['Sun',9,1],['Mon',2,0],['Tue',0,0],['Wed',6,1]];let s='';const bw=110,g=40;
+ s+=`<line x1="0" x2="900" y1="120" y2="120" stroke="var(--rule)"/>`;
+ N.forEach((n,i)=>{const x=20+i*(bw+g),h=n[1]*11;s+=`<rect x="${x}" y="${120-h}" width="${bw}" height="${h}" fill="${n[2]?'var(--debit)':'url(#sh)'}" stroke="${n[2]?'var(--debit)':'var(--ink)'}" stroke-width="1"/><text x="${x+bw/2}" y="${114-h}" text-anchor="middle" font-size="12" font-weight="600" fill="${n[2]?'var(--debit-ink)':'var(--ink)'}">${n[1]}%${n[2]?' · woken':''}</text><text x="${x+bw/2}" y="138" text-anchor="middle" font-size="11" fill="var(--ink-3)">${n[0]}</text>`});
+ $('#sleepbars').innerHTML=`<defs><pattern id="sh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-width="1" opacity=".35"/></pattern></defs>`+s})();
+// tray
+const FLY=[['Java · 2 processes','2.8 W'],['Brave · 19 processes','1.6 W'],['Microsoft Teams','0.9 W'],['Claude','0.7 W'],['Windows Update','0.5 W']];
+$('#fly-list').innerHTML=FLY.map((f,i)=>`<div class="row"><span>${f[0]}</span><span style="display:flex;gap:8px;align-items:center"><span class="v">${f[1]}</span>${i<4?'<button class="btn">Suspend</button>':''}</span></div>`).join('');
+$('#tray').onclick=()=>{const o=$('#fly').classList.toggle('on');$('#tray').setAttribute('aria-expanded',o)};
+$('#fly-open').onclick=()=>{show('statement');$('#fly').classList.remove('on');$('#tray').setAttribute('aria-expanded',false)};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('#fly').classList.remove('on');$('#toast').classList.remove('on')}});
+$('#toast-btn').onclick=()=>$('#toast').classList.add('on');$('#toast-x').onclick=()=>$('#toast').classList.remove('on');
+
+// theme
+$('#theme').onclick=()=>{const d=document.documentElement;d.dataset.theme=d.dataset.theme==='dark'?'light':'dark';drawBal()};
+if(matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.dataset.theme='dark';
+
+addEventListener('resize',drawBal);
+$('#find-day').textContent=FIND_DAY;applySel();
+const H0=location.hash.slice(1);if(H0&&$('#v-'+H0))show(H0);
+addEventListener('hashchange',()=>{const h=location.hash.slice(1);if($('#v-'+h))show(h)});
+renderStmt();renderApps();drawBal();
+</script>
+</body>
+</html>

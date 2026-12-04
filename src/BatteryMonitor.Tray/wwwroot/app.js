@@ -1,0 +1,1345 @@
+'use strict';
+/* Battery Monitor dashboard. Talks to the host with chrome.webview.postMessage({id, op, args})
+   and receives {id, ok, data | error}. All data comes from the service through the host. */
+
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------- host bridge ---------- */
+const pending = new Map();
+let seq = 0;
+if (window.chrome?.webview) {
+  chrome.webview.addEventListener('message', e => {
+    const m = e.data, p = pending.get(m?.id);
+    if (!p) return;
+    pending.delete(m.id);
+    m.ok ? p.res(m.data) : p.rej(new Error(m.error || 'failed'));
+  });
+}
+function call(op, args = {}) {
+  return new Promise((res, rej) => {
+    if (!window.chrome?.webview) { rej(new Error('no_host')); return; }
+    const id = ++seq;
+    pending.set(id, { res, rej });
+    chrome.webview.postMessage({ id, op, args });
+    setTimeout(() => { if (pending.delete(id)) rej(new Error('timeout')); }, 20000);
+  });
+}
+
+/* ---------- formatting ---------- */
+const pad = n => String(n).padStart(2, '0');
+const hm = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+/* First number cell of a Statement row: the name's dotted leader carries on through it up to the number. */
+const ldCell = v => `<td class="r ldc"><div class="ldr"><span>${v}</span></div></td>`;
+const dayLabel = t => new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtWh = mwh => { const v = Math.abs(mwh) / 1000; return (v < .05 ? 0 : v).toFixed(1) + ' Wh'; };
+const fmtW = mw => (Math.abs(mw) / 1000).toFixed(1) + ' W';
+const fmtMem = b => b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? Math.round(b / 1048576) + ' MB' : b > 0 ? Math.round(b / 1024) + ' KB' : '–';
+function fmtDur(sec) {
+  sec = Math.round(sec);
+  if (sec < 60) return sec <= 0 ? '–' : sec + ' s';
+  const m = Math.round(sec / 60), h = Math.floor(m / 60);
+  return h > 0 ? `${h} h ${pad(m % 60)} m` : `${m} m`;
+}
+const fmtLeft = min => { const m = Math.round(min), h = Math.floor(m / 60); return '~' + (h > 0 ? `${h} h ${pad(m % 60)} m` : `${m} m`); };
+const iso = t => new Date(t).toISOString();
+const errText = e => e?.message === 'service_unavailable' ? 'The Battery Monitor service is not running, so there is no data to show. Start the service, then retry.'
+  : e?.message === 'no_host' ? 'This page only works inside the Battery Monitor window.'
+  : e?.message === 'timeout' ? 'The service did not answer in time.' : 'Something went wrong: ' + (e?.message || 'unknown error') + '.';
+
+/* ---------- state ---------- */
+const S = {
+  view: 'statement', range: 'day', dom: [0, 1], now: Date.now(), end: Date.now(),
+  series: [], sleeps: [], sel: null, stmt: null, status: null, alerts: [],
+  open: new Set(), confirm: null, done: {}, suspended: new Set(),
+  procs: null, apF: 'all', apOpen: new Set(), apSel: null,
+  slDays: 7, slData: null, ru: null, prot: new Set(),
+};
+const loaded = {};
+let fontsReady = false;
+document.fonts?.ready.then(() => { fontsReady = true; if (S.view === 'statement') drawBal(); });
+
+const skelRows = (n, cols) => Array.from({ length: n }, (_, i) =>
+  `<tr class="skel"><td colspan="${cols}"><span class="sk" style="width:${70 - i * 9}%"></span></td></tr>`).join('');
+
+function showError(sel, e, retry) {
+  const host = $(sel);
+  host.innerHTML = `<div class="errbox" role="alert"><svg class="i"><use href="#i-warn"/></svg><div><b>No data</b><p>${esc(errText(e))}</p><button class="btn" data-retry>Retry</button></div></div>`;
+  host.querySelector('[data-retry]').onclick = () => { host.innerHTML = ''; retry(); };
+}
+const clearError = sel => { $(sel).innerHTML = ''; };
+
+/* ---------- navigation ---------- */
+function show(v) {
+  if (!$('#v-' + v)) return;
+  S.view = v;
+  $$('.view').forEach(x => x.classList.toggle('on', x.id === 'v-' + v));
+  $$('.nav button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  window.scrollTo(0, 0);
+  if (v === 'statement') { drawBal(); if (!loaded.statement && !S.loadingStmt) loadStatement(true); }
+  if (v === 'apps') { loadProcs(!S.procs); }
+  if (v === 'sleep') { loadSleep(!S.slData); }
+  if (v === 'rules') { loadRules(!S.ru); }
+  if (v === 'health') { loadHealth(!S.he); }
+  if (v === 'charging') { loadCharging(!S.ch); }
+  if (v === 'startup') { loadStartup(!S.su.data); }
+  if (v === 'reports') { loadReports(!S.re.list); }
+}
+$$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
+
+/* ---------- live status (top bar, Balance now, Notices) ---------- */
+async function refreshLive() {
+  try {
+    const [st, al] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) })]);
+    S.status = st; S.alerts = al || [];
+    renderLive(null);
+  } catch (e) {
+    S.status = null;
+    renderLive(e);
+  }
+}
+function renderLive(err) {
+  const st = S.status;
+  const dot = $('#live-dot'), txt = $('#live-text'), live = $('#live');
+  if (err) {
+    dot.classList.add('off'); txt.textContent = 'Service not running'; txt.className = 'live-err';
+    live.title = errText(err);
+    $('#now-pct').textContent = '–'; $('#now-state').textContent = 'no data';
+    $('#now-gauge').style.inset = '0 100% 0 0';
+    $('#now-draw').textContent = '–'; $('#now-left').textContent = '–'; $('#now-cap').textContent = '–'; $('#now-whatif').innerHTML = '';
+    $('#notices').innerHTML = `<div class="notice"><svg class="i"><use href="#i-warn"/></svg><div><b>Service not running</b><p>Notices appear when the service is running.</p></div></div>`;
+    return;
+  }
+  dot.classList.remove('off'); txt.className = '';
+  const upd = st ? new Date(st.updatedUtc).getTime() : 0;
+  const stale = st && Date.now() - upd > 120e3;
+  txt.textContent = st ? (stale ? 'Last sample ' + hm(upd) : 'Live · ' + hm(upd)) : 'Waiting for a sample';
+  live.title = st ? 'Latest sample ' + new Date(upd).toLocaleTimeString() : 'The service has not taken a sample yet';
+
+  if (st) {
+    $('#now-pct').textContent = st.percent >= 0 ? st.percent + '%' : '?%';
+    const charging = st.onAc && (st.rateMw ?? 0) > 0;
+    $('#now-state').textContent = st.onAc ? (charging ? 'charging' : 'on AC') : 'on battery';
+    $('#now-gauge').style.inset = `0 ${100 - Math.max(0, st.percent)}% 0 0`;
+    $('#now-draw').textContent = st.rateMw == null ? '–' : (st.rateMw < 0 ? '−' : st.rateMw > 0 ? '+' : '') + fmtW(st.rateMw);
+    $('#now-left').textContent = st.timeLeftMinutes != null ? fmtLeft(st.timeLeftMinutes) : (st.onAc ? 'on AC' : '–');
+    $('#now-cap').textContent = st.remainingMwh != null && st.fullMwh ? `${(st.remainingMwh / 1000).toFixed(1)} of ${(st.fullMwh / 1000).toFixed(1)} Wh` : '–';
+    const wi = (st.whatIf || []).filter(w => w.gainMinutes >= 1).slice(0, 3);
+    $('#now-whatif').innerHTML = st.onAc ? '' : wi.length
+      ? wi.map(w => `<div class="row"><span>Closing ${esc(friendly(w.name))} <span class="hint nw">${w.watts.toFixed(1)}&nbsp;W</span></span><span class="v cr">adds ${fmtGain(w.gainMinutes)}</span></div>`).join('')
+        + '<p class="hint">Estimates from the last 10 minutes.</p>'
+      : '<p class="hint">Closing-an-app estimates appear after 2 minutes on battery.</p>';
+  }
+  renderNotices();
+}
+const alertTitle = a => {
+  switch (a.kind) {
+    case 'stuck': return `${a.name} may be stuck`;
+    case 'drain': return 'Battery draining fast';
+    case 'charge_high': return 'Charged to ' + (/\d+%/.exec(a.message)?.[0] ?? 'the alert level');
+    case 'battery_low': return 'Battery low';
+    case 'autokill': return a.message.startsWith('Could not') ? `Could not stop ${a.name}` : `Auto-killed ${a.name}`;
+    case 'saver': return a.message.startsWith('Battery saver off') ? 'Battery saver off' : 'Battery saver on';
+    case 'unexpected_wake': return 'Unexpected wake';
+    case 'summary': return "Today's battery summary";
+    case 'unusual': return /^Draining [\d.]+× your usual/.exec(a.message)?.[0] ?? 'Unusual battery drain';
+    case 'charging_habit': return 'Charging habit';
+    case 'weekly': return 'Weekly battery report';
+    default: return 'Battery Monitor';
+  }
+};
+const alertHot = k => ['stuck', 'drain', 'unusual', 'battery_low', 'unexpected_wake', 'autokill'].includes(k);
+/* Repeats of the same kind and name within 24 h become one entry: the latest alert plus a count. */
+function collapseAlerts(list) {
+  const out = [], seen = new Map();
+  for (const a of [...list].sort((x, y) => y.utc.localeCompare(x.utc))) {
+    const k = a.kind + '|' + (a.name || '').toLowerCase(), t = Date.parse(a.utc), first = seen.get(k);
+    if (first && first.t - t <= 864e5) { first.a.count++; continue; }
+    a.count = 1; seen.set(k, { a, t }); out.push(a);
+  }
+  return out;
+}
+function renderNotices() {
+  const al = collapseAlerts(S.alerts.map(a => ({ ...a })));
+  $('#notices').innerHTML = al.length ? al.slice(0, 5).map(a => `
+    <div class="notice${alertHot(a.kind) ? ' hot' : ''}"><svg class="i"><use href="#${alertHot(a.kind) ? 'i-warn' : 'i-info'}"/></svg><div><b>${esc(alertTitle(a))}</b><p>${esc(a.message)} · ${a.count > 1 ? `${a.count} times, latest ` : ''}${hm(new Date(a.utc).getTime())}</p>
+    ${a.kind === 'stuck' || a.kind === 'autokill' ? `<div class="acts"><button class="btn" data-goto="${esc(a.name)}">Show process</button></div>` : ''}</div></div>`).join('')
+    : `<div class="notice"><svg class="i"><use href="#i-info"/></svg><div><b>Nothing flagged</b><p>No alerts in the last 24 hours.</p></div></div>`;
+  if (S.view === 'statement' && S.stmt) renderStmt();
+}
+$('#notices').addEventListener('click', e => {
+  const g = e.target.closest('[data-goto]');
+  if (g) { $('#ap-q').value = g.dataset.goto; show('apps'); renderApps(); }
+});
+
+/* ---------- statement: period and chart ---------- */
+function setDomain() {
+  const now = Date.now(); S.now = now;
+  if (S.range === 'hour') S.dom = [now - 3600e3, now];
+  else if (S.range === 'week') S.dom = [now - 7 * 86400e3, now];
+  else { const d = new Date(now); d.setHours(0, 0, 0, 0); S.dom = [d.getTime(), d.getTime() + 86400e3]; }
+  S.end = Math.min(now, S.dom[1]);
+}
+const SNAP = () => S.range === 'hour' ? 60e3 : S.range === 'week' ? 3600e3 : 900e3;
+
+$$('#st-seg button').forEach(b => b.onclick = () => {
+  S.range = b.dataset.r; S.sel = null;
+  $$('#st-seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  S.confirm = null;
+  loadStatement(true);
+});
+
+let loadToken = 0;
+async function loadStatement(initial) {
+  S.loadingStmt = true;
+  const tok = ++loadToken;
+  setDomain();
+  if (initial) {
+    $('#stmt-body').innerHTML = skelRows(6, 6);
+    clearError('#st-error');
+  }
+  try {
+    const [series, sleeps] = await Promise.all([
+      call('battery_series', { fromUtc: iso(S.dom[0]), toUtc: iso(S.now + 60e3), maxPoints: 700 }),
+      // sleep_sessions lists sleeps that start after fromUtc, so ask from 3 days earlier and keep the ones that
+    // overlap the period: a night's sleep that began yesterday still covers this morning.
+    call('sleep_sessions', { fromUtc: iso(S.dom[0] - 3 * 864e5), toUtc: iso(S.now + 60e3) }),
+    ]);
+    if (tok !== loadToken) return;
+    S.series = (series.points || []).map(p => ({ t: Date.parse(p[0]), pct: p[1], rate: p[2], ac: p[3] }));
+    S.sleeps = (sleeps || []).map(s => ({ a: Date.parse(s.sleepUtc), b: Date.parse(s.resumeUtc), lost: s.percentLost }))
+      .filter(s => s.b > S.dom[0]);
+    updateTitle();
+    drawBal();
+    await loadItems(tok);
+    loadScreen();
+    clearError('#st-error');
+  } catch (e) {
+    if (tok !== loadToken) return;
+    S.series = []; S.stmt = null;
+    drawBal();
+    $('#stmt-body').innerHTML = '';
+    $('#span-box').innerHTML = '<div class="hint">No data.</div>';
+    showError('#st-error', e, () => loadStatement(true));
+  } finally {
+    if (tok === loadToken) { loaded.statement = true; S.loadingStmt = false; }
+  }
+}
+async function loadItems(tok = loadToken) {
+  const a = S.sel ? S.sel[0] : S.dom[0], b = S.sel ? S.sel[1] : S.now + 60e3;
+  // The live process list says which apps in the statement still run (ended ones get no Suspend/Kill).
+  const [stmt, now] = await Promise.all([call('statement', { fromUtc: iso(a), toUtc: iso(b) }), call('processes_now').catch(() => null)]);
+  if (tok !== loadToken) return;
+  S.stmt = stmt;
+  if (now?.processes) { S.procs = now.processes; S.procsAt = Date.now(); }
+  updateTitle();
+  renderStmt();
+  renderSpanBox();
+}
+function updateTitle() {
+  const whole = !S.sel;
+  const [a, b] = S.sel || [S.dom[0], S.end];
+  $('#st-title').textContent = S.range === 'hour' ? 'Last hour' : S.range === 'week' ? 'Last 7 days' : dayLabel(S.dom[0]);
+  $('#st-range').textContent = S.range === 'week' && whole ? `${dayLabel(a)} – ${dayLabel(b)}` : `${hm(a)} – ${hm(b)}`;
+  $('#sel-reset').hidden = whole;
+  const net = pctAt(a) != null && pctAt(b) != null ? pctAt(a) - pctAt(b) : null;
+  const st = S.stmt;
+  const dur0 = x => fmtDur(x) === '–' ? '0 m' : fmtDur(x);
+  // The service counts time asleep as covered (recordedSeconds includes it); split it out so the line reads plainly.
+  const [ca, cb] = S.sel || [S.dom[0], Math.min(S.end, S.now)];
+  const asleep = S.sleeps.reduce((p, sl) => p + Math.max(0, Math.min(sl.b, cb) - Math.max(sl.a, ca)), 0) / 1000;
+  const awake = st ? Math.max(0, st.recordedSeconds - asleep) : 0;
+  const cov = st && st.periodSeconds > 0
+    ? (asleep >= 60 ? ` · Recorded ${dur0(awake)} awake and ${dur0(asleep)} asleep, of ${dur0(st.periodSeconds)}` : ` · Recorded ${dur0(st.recordedSeconds)} of ${dur0(st.periodSeconds)}`) : '';
+  const low = !!st && st.periodSeconds >= 300 && st.recordedSeconds < 0.9 * st.periodSeconds;
+  const cn = $('#cov-note'); cn.hidden = !low;
+  cn.textContent = low ? "The monitor wasn't running for part of this period, so the totals are low." : '';
+  $('#sel-text').innerHTML = whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
+    : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`;
+}
+function pctAt(t) {
+  const s = S.series;
+  if (!s.length) return null;
+  if (t <= s[0].t) return s[0].pct;
+  for (let i = 1; i < s.length; i++) if (t <= s[i].t) { const a = s[i - 1], b = s[i]; return a.pct + (b.pct - a.pct) * (t - a.t) / Math.max(1, b.t - a.t); }
+  return s[s.length - 1].pct;
+}
+
+/* balance line */
+const BH = 210, PADL = 34, PADR = 12, PADT = 12, PADB = 26;
+let BW = 900;
+const bsvg = $('#bal');
+const bx = t => PADL + (BW - PADL - PADR) * (t - S.dom[0]) / (S.dom[1] - S.dom[0]);
+const by = p => PADT + (BH - PADT - PADB) * (100 - p) / 100;
+function drawBal() {
+  if (!$('#v-statement').classList.contains('on')) return;
+  BW = bsvg.clientWidth || 900;
+  bsvg.setAttribute('viewBox', `0 0 ${BW} ${BH}`);
+  const css = getComputedStyle(document.documentElement);
+  const ink = css.getPropertyValue('--ink'), cr = css.getPropertyValue('--credit'), db = css.getPropertyValue('--debit'),
+    mu = css.getPropertyValue('--ink-3'), hair = css.getPropertyValue('--hair');
+  let s = `<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${ink}" stroke-width="1" opacity=".22"/></pattern></defs>`;
+  for (const p of [0, 25, 50, 75, 100]) s += `<line x1="${PADL}" x2="${BW - PADR}" y1="${by(p)}" y2="${by(p)}" stroke="${hair}"/><text x="${PADL - 6}" y="${by(p) + 4}" font-size="11" text-anchor="end" fill="${mu}">${p}</text>`;
+
+  // x axis ticks
+  const [d0, d1] = S.dom;
+  if (S.range === 'day') {
+    for (let h = 0; h <= 24; h += 3) { const t = d0 + h * 3600e3; s += `<text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="${h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}" fill="${mu}">${pad(h % 24)}:00</text>`; }
+  } else if (S.range === 'hour') {
+    for (let m = 0; m <= 60; m += 10) { const t = d0 + m * 60e3; s += `<text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="${m === 0 ? 'start' : m === 60 ? 'end' : 'middle'}" fill="${mu}">${hm(t)}</text>`; }
+  } else {
+    const d = new Date(d0); d.setHours(0, 0, 0, 0);
+    for (let t = d.getTime() + 86400e3; t < d1; t += 86400e3) s += `<line x1="${bx(t)}" x2="${bx(t)}" y1="${PADT}" y2="${BH - PADB}" stroke="${hair}"/><text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="middle" fill="${mu}">${dayLabel(t).replace(/ \w+$/, '')}</text>`;
+  }
+
+  const pts = S.series;
+  if (pts.length < 2) {
+    s += `<text x="${BW / 2}" y="${BH / 2}" text-anchor="middle" font-size="13" fill="${mu}">${S.stmt || loaded.statement ? 'Not enough samples in this period yet.' : 'Loading the balance line'}</text>`;
+    bsvg.innerHTML = s; return;
+  }
+
+  // sleeps (hatch)
+  for (const sl of S.sleeps) {
+    const a = Math.max(sl.a, d0), b = Math.min(sl.b, d1);
+    if (b <= a) continue;
+    const w = bx(b) - bx(a);
+    s += `<rect x="${bx(a)}" y="${PADT}" width="${Math.max(1, w)}" height="${BH - PADT - PADB}" fill="url(#hatch)"/>`;
+    if (w > 110) s += `<text x="${bx(a) + 4}" y="${PADT + 14}" font-size="11" fill="${mu}">Asleep ${fmtDur((sl.b - sl.a) / 1000)} · −${Math.max(0, sl.lost)}%</text>`;
+  }
+  // selection
+  if (S.sel) s += `<rect x="${bx(S.sel[0])}" y="${PADT}" width="${Math.max(1, bx(S.sel[1]) - bx(S.sel[0]))}" height="${BH - PADT - PADB}" fill="var(--sel)" stroke="${cr}" stroke-dasharray="3 3"/>`;
+
+  // line segments: thick green on AC, ink while draining; break across long gaps with no sleep
+  const gap = Math.max(10 * 60e3, 4 * (d1 - d0) / 700);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b.t - a.t > gap && !S.sleeps.some(sl => sl.a < b.t && sl.b > a.t)) continue;
+    const ac = a.ac && b.ac;
+    s += `<line x1="${bx(a.t)}" y1="${by(a.pct)}" x2="${bx(b.t)}" y2="${by(b.pct)}" stroke="${ac ? cr : ink}" stroke-width="${ac ? 3.5 : 2}" stroke-linecap="round"/>`;
+  }
+
+  // forecast to empty (only when the period extends past now)
+  const last = pts[pts.length - 1], stt = S.status;
+  if (stt && !stt.onAc && stt.timeLeftMinutes != null && d1 > last.t + 60e3) {
+    const emptyT = Date.now() + stt.timeLeftMinutes * 60e3, endT = Math.min(emptyT, d1);
+    const endP = last.pct * (1 - (endT - last.t) / Math.max(1, emptyT - last.t));
+    s += `<line x1="${bx(last.t)}" y1="${by(last.pct)}" x2="${bx(endT)}" y2="${by(Math.max(0, endP))}" stroke="${mu}" stroke-width="2" stroke-dasharray="5 4"/>`;
+    const sameDay = new Date(emptyT).toDateString() === new Date().toDateString();
+    s += `<text x="${bx(endT) - 6}" y="${by(Math.max(0, endP)) - 8}" text-anchor="end" font-size="11" fill="${mu}">empty ~${hm(emptyT)}${sameDay ? '' : ' tomorrow'}</text>`;
+  }
+
+  // lowest point
+  let low = pts[0];
+  for (const p of pts) if (p.pct < low.pct) low = p;
+  if (low !== last && low.pct < 100) {
+    const anchor = bx(low.t) > BW - 160 ? 'end' : 'start', dx = anchor === 'end' ? -10 : 10;
+    s += `<circle cx="${bx(low.t)}" cy="${by(low.pct)}" r="5" fill="${db}"/><text x="${bx(low.t) + dx}" y="${by(low.pct) + 18}" text-anchor="${anchor}" font-size="12" font-weight="600" fill="${db}">Lowest ${low.pct}% at ${hm(low.t)}</text>`;
+  }
+  // now marker
+  const fresh = Date.now() - last.t < 5 * 60e3;
+  const lx = bx(last.t), la = lx > BW - 110 ? 'end' : 'start';
+  s += `<circle cx="${lx}" cy="${by(last.pct)}" r="5.5" fill="var(--paper)" stroke="${ink}" stroke-width="2.5"/><text x="${lx + (la === 'end' ? -9 : 9)}" y="${by(last.pct) - 9}" text-anchor="${la}" font-size="12" font-weight="600" fill="${ink}">${last.pct}% ${fresh ? 'now' : 'at ' + hm(last.t)}</text>`;
+  s += '<g id="bal-hov" pointer-events="none"></g>';
+  bsvg.innerHTML = s;
+  bsvg.setAttribute('aria-label', `Battery balance, ${S.range === 'hour' ? 'last hour' : S.range === 'week' ? 'last 7 days' : 'today'}. Lowest point ${low.pct} percent at ${hm(low.t)}. ${fresh ? 'Now' : 'Latest'} ${last.pct} percent.`);
+}
+addEventListener('resize', drawBal);
+
+let drag = null;
+const tAt = e => {
+  const r = bsvg.getBoundingClientRect();
+  const t = S.dom[0] + ((e.clientX - r.left) * BW / r.width - PADL) / (BW - PADL - PADR) * (S.dom[1] - S.dom[0]);
+  const sn = SNAP();
+  return Math.max(S.dom[0], Math.min(S.end, Math.round(t / sn) * sn));
+};
+bsvg.addEventListener('pointerdown', e => { drag = tAt(e); bsvg.setPointerCapture(e.pointerId); });
+/* Hover readout: a guide line, a dot on the nearest sample and a label with time, percent and draw.
+   Inside a sleep it names the sleep instead. Hidden while dragging a selection. */
+function hoverAt(e) {
+  const g = $('#bal-hov');
+  if (!g) return;
+  const r = bsvg.getBoundingClientRect(), x = (e.clientX - r.left) * BW / r.width;
+  if (drag !== null || x < PADL || x > BW - PADR || !S.series.length) { g.innerHTML = ''; return; }
+  const t = S.dom[0] + (x - PADL) / (BW - PADL - PADR) * (S.dom[1] - S.dom[0]);
+  const css = getComputedStyle(document.documentElement), ink = css.getPropertyValue('--ink'), mu = css.getPropertyValue('--ink-3');
+  const sl = S.sleeps.find(z => z.a <= t && t <= z.b);
+  let near = null;
+  for (const p of S.series) if (!near || Math.abs(p.t - t) < Math.abs(near.t - t)) near = p;
+  // a sample counts only if it is close in time (a few pixels' worth or 2 minutes)
+  const close = near && Math.abs(near.t - t) <= Math.max(120e3, 8 * (S.dom[1] - S.dom[0]) / (BW - PADL - PADR));
+  let label, px = x, py = null;
+  if (close && !sl) {
+    const w = near.rate == null ? null : Math.abs(near.rate) / 1000;
+    const draw = near.ac ? (near.rate > 0 ? `charging +${w.toFixed(1)} W` : 'on AC') : w != null ? `drawing ${w.toFixed(1)} W` : '';
+    label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}`;
+    px = bx(near.t); py = by(near.pct);
+  } else if (sl) label = `Asleep ${hm(sl.a)} – ${hm(sl.b)} · −${Math.max(0, sl.lost)}%`;
+  else label = `${hm(t)} · no samples`;
+  const tw = label.length * 6.4 + 16, tx = Math.min(Math.max(px + 10, PADL), BW - PADR - tw);
+  const ty = py != null && py > PADT + 40 ? py - 34 : PADT + 4;
+  g.innerHTML = `<line x1="${px}" x2="${px}" y1="${PADT}" y2="${BH - PADB}" stroke="${mu}" stroke-dasharray="2 3"/>` +
+    (py != null ? `<circle cx="${px}" cy="${py}" r="4" fill="${ink}"/>` : '') +
+    `<rect x="${tx}" y="${ty}" width="${tw}" height="24" rx="2" fill="var(--paper)" stroke="${ink}" stroke-width="1"/>` +
+    `<text x="${tx + 8}" y="${ty + 16}" font-size="12" fill="${ink}" style="font-variant-numeric:tabular-nums">${esc(label)}</text>`;
+}
+bsvg.addEventListener('pointerleave', () => { const g = $('#bal-hov'); if (g) g.innerHTML = ''; });
+bsvg.addEventListener('pointermove', e => {
+  if (drag === null) { hoverAt(e); return; }
+  const t = tAt(e);
+  if (Math.abs(t - drag) >= SNAP()) { S.sel = [Math.min(drag, t), Math.max(drag, t)]; drawBal(); }
+});
+bsvg.addEventListener('pointerup', () => { if (drag === null) return; drag = null; if (S.sel) applySel(); });
+function applySel() { S.confirm = null; updateTitle(); drawBal(); loadItems().catch(e => showError('#st-error', e, () => loadItems())); }
+$('#sel-reset').onclick = () => { S.sel = null; applySel(); };
+bsvg.tabIndex = 0;
+bsvg.addEventListener('keydown', e => { // keyboard alternative: arrows move a window along the period, Escape resets
+  if (!['ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
+  e.preventDefault();
+  if (e.key === 'Escape') { S.sel = null; applySel(); return; }
+  const win = S.range === 'hour' ? 10 * 60e3 : S.range === 'week' ? 86400e3 : 3600e3;
+  let a = S.sel ? S.sel[0] : S.end - win;
+  a += (e.key === 'ArrowLeft' ? -1 : 1) * (S.sel ? win : 0);
+  a = Math.max(S.dom[0], Math.min(S.end - win, a));
+  S.sel = [a, a + win]; applySel();
+});
+
+
+/* ---------- statement table ---------- */
+const OTHER_AFTER = 14;
+const rerender = () => { if (S.stmt) renderStmt(); if (S.procs) renderApps(); };
+
+function renderStmt() {
+  const st = S.stmt, tb = $('#stmt-body');
+  if (!st) return;
+  const flagged = new Set(S.alerts.map(a => a.name.toLowerCase()));
+  const lines = [];
+  for (const a of st.apps.slice(0, OTHER_AFTER))
+    lines.push({ id: a.key, name: a.name, exe: a.key, v: a.energyMwh, run: a.runtimeSeconds, cpu: a.cpuSeconds, kids: a.children, kind: 'app',
+      meta: a.children.length > 1 ? a.children.length + ' processes' : '' });
+  const rest = st.apps.slice(OTHER_AFTER);
+  if (rest.length) lines.push({ id: '_others', name: `${rest.length} other apps`, v: rest.reduce((p, a) => p + a.energyMwh, 0), kind: 'others',
+    kids: rest.map(a => ({ name: a.name, v: a.energyMwh })), cpu: rest.reduce((p, a) => p + a.cpuSeconds, 0) });
+  lines.push({ id: '_base', name: 'Screen & system', meta: 'fixed 30% estimate', v: st.baselineMwh, kind: 'base' });
+  if (Math.abs(st.unattributedMwh) >= 50) lines.push({ id: '_unat', name: 'Not attributed', meta: 'no process used CPU', v: st.unattributedMwh, kind: 'unat' });
+  if (st.sleptMwh > 0) lines.push({ id: '_sleep', name: 'Asleep', meta: 'hardware and wakes', v: st.sleptMwh, kind: 'sleep' });
+  // Apps first (largest first), then the shared rows (screen & system, not attributed, asleep), so the list answers
+  // "which app used the battery" before the fixed system share.
+  const rank = l => l.kind === 'app' ? 0 : l.kind === 'others' ? 1 : 2;
+  lines.sort((a, b) => rank(a) - rank(b) || b.v - a.v);
+
+  const total = st.drainedMwh + st.sleptMwh;
+  if (!(total > 0) && !lines.some(l => l.v > 0)) {
+    tb.innerHTML = `<tr><td colspan="7" class="empty">${st.chargedMwh > 0 ? 'Nothing was drawn from the battery in this span. It was charging the whole time.' : 'No energy was recorded in this span yet.'}</td></tr>`;
+    if (st.chargedMwh > 0) tb.innerHTML += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
+    return;
+  }
+
+  // shares that add to exactly 100% (largest remainder)
+  for (const l of lines) { l.ex = total > 0 ? Math.max(0, l.v) / total * 100 : 0; l.sh = Math.floor(l.ex); l.rv = Math.round(l.v / 100) / 10; }
+  { const left = 100 - lines.reduce((p, l) => p + l.sh, 0); [...lines].sort((a, b) => (b.ex - b.sh) - (a.ex - a.sh)).slice(0, Math.max(0, left)).forEach(l => l.sh++); }
+  const totR = Math.round(total / 100) / 10, rdiff = Math.round((totR - lines.reduce((p, l) => p + l.rv, 0)) * 10) / 10;
+  const max = Math.max(...lines.map(l => l.v), 1);
+
+  // Battery column: what each line cost in battery percent. When the span only drained, the gauge's own drop is split
+  // by share, so the lines add up to the drop shown above ("35% net drain"). With charging in the span the net drop
+  // means nothing, so it falls back to energy ÷ full capacity.
+  const [pa, pb] = S.sel || [S.dom[0], S.end];
+  const drop = pctAt(pa) != null && pctAt(pb) != null ? pctAt(pa) - pctAt(pb) : null;
+  const full = S.status?.fullMwh;
+  const byGauge = drop > 0 && st.chargedMwh < 50 && total > 0;
+  const pts = v => byGauge ? Math.max(0, v) / total * drop : full ? Math.max(0, v) / full * 100 : null;
+  const ptsCell = v => { const p = pts(v); return `<td class="r">${p == null ? '–' : p < 0.05 ? '<0.1%' : '−' + p.toFixed(1) + '%'}</td>`; };
+  const totPts = byGauge ? drop : full ? total / full * 100 : null;
+
+  let h = '';
+  for (const l of lines) {
+    const isApp = l.kind === 'app', open = S.open.has(l.id) && l.kids;
+    // ended: the live process list is fresh and has no process of this app (so no Stuck flag and no buttons)
+    const ended = isApp && !!S.procs && Date.now() - (S.procsAt || 0) < 90000 && !S.procs.some(p => p.name.toLowerCase() === l.exe);
+    const flag = isApp && !ended && flagged.has(l.exe);
+    const name = l.kids
+      ? `<button class="tog" aria-expanded="${!!open}" data-t="${esc(l.id)}" data-s="stmt"><svg class="i"><use href="#i-chev"/></svg>${esc(l.name)}</button>`
+      : `<span class="tog" style="padding-left:22px">${esc(l.name)}</span>`;
+    const tag = flag ? '<span class="tag elev">Stuck</span>' : l.meta ? `<span class="meta">${esc(l.meta)}</span>` : '';
+    const exe = isApp && l.name.toLowerCase() !== l.exe ? `<span class="meta">${esc(l.exe)}</span>` : '';
+    let acts = '';
+    if (isApp && !isProt(l.exe)) {
+      const d = S.done[l.id];
+      if (d) acts = `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>`;
+      else if (ended) acts = `<span class="noact" title="None of its processes is running now. The row shows the energy it used in this period.">Ended</span>`;
+      else acts = `<div class="acts"><button class="btn" data-act="${S.suspended.has(l.id) ? 'resume' : 'suspend'}" data-key="${esc(l.id)}" data-name="${esc(l.name)}">${S.suspended.has(l.id) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-key="${esc(l.id)}" data-name="${esc(l.name)}">Kill</button></div>`;
+    }
+    h += `<tr class="${flag ? 'flag' : ''}"><td class="name"><div class="lead">${name}${exe}${tag}</div></td>${ldCell(l.run ? fmtDur(l.run) : '–')}<td class="r">${l.cpu ? fmtDur(l.cpu) : '–'}</td><td class="r">${l.v < 0 ? '−' : ''}${fmtWh(l.v)}</td><td class="r"><span class="shbar" style="width:${Math.max(2, Math.max(0, l.v) / max * 60)}px"></span>${l.sh}%</td>${ptsCell(l.v)}<td class="r">${acts}</td></tr>`;
+    if (S.confirm?.scope === 'stmt' && S.confirm.key === l.id) h += confirmRow(7);
+    // A process list fetched in the last minute tells which listed PIDs have ended since (only then: an old list would
+    // wrongly call newer processes ended).
+    const live = S.procs && Date.now() - (S.procsAt || 0) < 60000 ? new Set(S.procs.map(p => p.pid)) : null;
+    if (open) for (let k of l.kids) {
+      if (l.kind !== 'others' && live && !live.has(k.pid)) k = { ...k, serviceNames: k.serviceNames ? k.serviceNames + ' · ended' : 'ended' };
+      if (l.kind === 'others') { h += `<tr class="sub"><td class="name"><div class="lead">${esc(k.name)}</div></td><td></td><td></td><td class="r">${fmtWh(k.v)}</td><td class="r">${total > 0 ? Math.round(k.v / total * 100) : 0}%</td>${ptsCell(k.v)}<td></td></tr>`; continue; }
+      h += `<tr class="sub"><td class="name"><div class="lead">${esc(k.name)} ${k.pid}${k.serviceNames ? `<span class="meta">${esc(k.serviceNames)}</span>` : ''}</div></td>${ldCell(fmtDur(k.runtimeSeconds))}<td class="r">${k.cpuSeconds ? fmtDur(k.cpuSeconds) : '–'}</td><td class="r">${fmtWh(k.energyMwh)}</td><td class="r">${total > 0 ? Math.round(k.energyMwh / total * 100) : 0}%</td>${ptsCell(k.energyMwh)}<td></td></tr>`;
+    }
+  }
+  if (rdiff) h += `<tr class="sub"><td class="name">Rounding</td><td></td><td></td><td class="r">${rdiff > 0 ? '+' : '−'}${Math.abs(rdiff).toFixed(1)} Wh</td><td></td><td></td><td></td></tr>`;
+  if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
+  h += `<tr class="tot"><td>Total drawn from battery (measured)</td><td></td><td></td><td class="r">${totR.toFixed(1)} Wh</td><td class="r">100%</td><td class="r">${totPts == null ? '–' : '−' + totPts.toFixed(totPts >= 10 ? 0 : 1) + '%'}</td><td></td></tr>`;
+  tb.innerHTML = h;
+}
+
+function renderSpanBox() {
+  const st = S.stmt;
+  if (!st) return;
+  const [a, b] = S.sel || [S.dom[0], S.end];
+  const net = pctAt(a) != null && pctAt(b) != null ? pctAt(a) - pctAt(b) : null;
+  const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
+  $('#span-box').innerHTML =
+    row('Drawn, measured', fmtWh(st.drainedMwh)) +
+    row('Lost while asleep', st.sleptMwh > 0 ? fmtWh(st.sleptMwh) : '0.0 Wh') +
+    row('Charged', st.chargedMwh >= 50 ? '+' + fmtWh(st.chargedMwh) : '0.0 Wh', st.chargedMwh >= 50 ? 'cr' : '') +
+    row('Net change', net == null ? '–' : (net > 0 ? '−' : net < 0 ? '+' : '') + Math.abs(net).toFixed(0) + '%', net > 0 ? 'db' : net < 0 ? 'cr' : '') +
+    row('Screen & system share', st.drainedMwh > 0 ? Math.round(st.baselineMwh / st.drainedMwh * 100) + '% of drawn' : '–');
+}
+
+/* ---------- inline confirm and actions (shared by both tables) ---------- */
+function confirmRow(cols) {
+  const c = S.confirm;
+  return `<tr class="confirm"><td colspan="${cols}"><div class="box" style="border:0;background:none;padding:0"><span>Stop <b>${esc(c.name)}</b> (${c.pids.length === 1 ? 'PID ' + c.pids[0] : 'running now: PIDs ' + c.pids.join(', ')})? Anything unsaved in it is lost. It can't be undone.</span><button class="btn kill" style="margin-left:0" data-yes>Stop process</button><button class="btn" data-no>Cancel</button></div></td></tr>`;
+}
+async function pidsFor(t) {
+  if (t.pid) return [t.pid];
+  const r = await call('processes_now');
+  S.procs = r.processes; S.procsAt = Date.now();
+  return r.processes.filter(p => p.name.toLowerCase() === t.key).map(p => p.pid);
+}
+function flash(key, msg, bad) {
+  S.done[key] = { msg, bad };
+  rerender();
+  setTimeout(() => { delete S.done[key]; rerender(); }, 8000);
+}
+const ENDED = /has already ended/;
+async function runAct(act, pids) {
+  const res = [];
+  for (const pid of pids) res.push(await call(act, { pid }));
+  if (pids.length === 1) return { ok: res[0].ok, msg: ENDED.test(res[0].message) ? 'It had already ended' : res[0].message };
+  const ok = res.filter(r => r.ok).length, ended = res.filter(r => !r.ok && ENDED.test(r.message)).length;
+  const bad = res.find(r => !r.ok && !ENDED.test(r.message));
+  const verb = act === 'kill' ? 'stopped' : act === 'suspend' ? 'suspended' : 'resumed';
+  if (!ok && ended === pids.length) return { ok: false, msg: 'They had already ended' };
+  const parts = [`${ok} of ${pids.length} ${verb}`];
+  if (ended) parts.push(`${ended} had already ended`);
+  return { ok: ok > 0 || !bad, msg: parts.join(', ') + (bad ? ': ' + bad.message : '') };
+}
+async function onAct(scope, el) {
+  const t = { key: el.dataset.key, pid: el.dataset.pid ? +el.dataset.pid : null, name: el.dataset.name };
+  const id = t.pid ? 'p' + t.pid : t.key, act = el.dataset.act;
+  try {
+    const pids = await pidsFor(t);
+    if (!pids.length) { flash(id, 'Not running now', true); return; }
+    if (act === 'kill') { S.confirm = { scope, key: id, name: t.name, pids }; rerender(); $('[data-yes]')?.focus(); return; }
+    const r = await runAct(act, pids);
+    if (r.ok) act === 'suspend' ? S.suspended.add(id) : S.suspended.delete(id);
+    flash(id, r.msg, !r.ok);
+  } catch (e) { flash(id, errText(e), true); }
+}
+async function onYes() {
+  const c = S.confirm; S.confirm = null;
+  try {
+    const r = await runAct('kill', c.pids);
+    flash(c.key, r.msg, !r.ok);
+    if (S.view === 'apps') loadProcs(false);
+  } catch (e) { flash(c.key, errText(e), true); }
+}
+function tableClick(scope, e) {
+  const t = e.target.closest('[data-t]');
+  if (t) { const set = scope === 'stmt' ? S.open : S.apOpen; set.has(t.dataset.t) ? set.delete(t.dataset.t) : set.add(t.dataset.t); rerender(); return true; }
+  const a = e.target.closest('[data-act]');
+  if (a) { onAct(scope, a); return true; }
+  if (e.target.closest('[data-yes]')) { onYes(); return true; }
+  if (e.target.closest('[data-no]')) { S.confirm = null; rerender(); return true; }
+  return false;
+}
+$('#stmt-body').addEventListener('click', e => tableClick('stmt', e));
+
+/* ---------- processes ---------- */
+async function loadProcs(initial) {
+  if (initial) { $('#ap-body').innerHTML = skelRows(8, 7); clearError('#ap-error'); }
+  try {
+    const r = await call('processes_now');
+    S.procs = r.processes; S.procsAt = Date.now();
+    $('#n-apps').textContent = S.procs.length;
+    clearError('#ap-error');
+    renderApps();
+  } catch (e) {
+    S.procs = null; $('#ap-body').innerHTML = ''; $('#ap-sel').innerHTML = '<h2 class="cap">Selected</h2><div class="hint">No data.</div>';
+    showError('#ap-error', e, () => loadProcs(true));
+  } finally { loaded.apps = true; }
+}
+const normProt = x => String(x || '').toLowerCase().replace(/\.exe$/, '');
+/* Why a process row offers no Suspend/Kill, as a short grey label (with a tooltip); '' when the buttons apply.
+   The tray is never elevated, so the service refuses processes owned by SYSTEM, another user or an elevated token. */
+const noActs = (name, kids) => {
+  const lab = (t, tip) => `<span class="noact" title="${esc(tip)}">${t}</span>`;
+  if (isProt(name)) return lab('Protected', 'Battery Monitor never suspends or stops this process, so Windows and this app keep working.');
+  if (kids.every(p => p.service)) return lab('Windows service', 'Services are started and stopped by Windows. To keep one from starting, use Startup.');
+  if (kids.every(p => p.elevated)) return lab('Admin only', 'This runs as administrator, SYSTEM or another user. Battery Monitor can only suspend or stop your own processes.');
+  return '';
+};
+const isProt = n => { n = normProt(n); return !!n && (n.startsWith('batterymonitor') || S.prot.has(n)); };
+async function loadProt() {
+  try {
+    const r = await call('rules_get');
+    S.prot = new Set([...(r.builtInProtected || []), ...(r.config?.extraProtected || [])].map(normProt));
+    rerender();
+  } catch { /* leave the list empty; the service still refuses protected processes */ }
+}
+const pw = mw => S.status?.onAc ? '–' : fmtW(mw);
+const FILTERS = { all: 'All', app: 'Apps', background: 'Background', service: 'Services', hidden: 'Hidden', elevated: 'Elevated' };
+function groupProcs(list) {
+  const m = new Map();
+  for (const p of list) {
+    const k = p.name.toLowerCase();
+    let g = m.get(k);
+    if (!g) m.set(k, g = { key: k, name: p.name, display: p.displayName, kids: [], cpu: 0, mem: 0, pw: 0 });
+    g.kids.push(p); g.cpu += p.cpuPercent; g.mem += p.workingSetBytes; g.pw += p.powerMw;
+  }
+  return [...m.values()].sort((a, b) => b.pw - a.pw || b.cpu - a.cpu);
+}
+const tagsFor = kids => {
+  const any = f => kids.some(p => p[f]);
+  return [any('app') ? '<span class="tag">App</span>' : '', any('background') ? '<span class="tag">Background</span>' : '',
+    any('service') ? '<span class="tag svc">Service</span>' : '', any('hidden') && !any('app') ? '<span class="tag hid">Hidden</span>' : '',
+    any('elevated') ? '<span class="tag elev">Elevated</span>' : ''].filter(Boolean).join(' ');
+};
+function renderApps() {
+  const all = S.procs;
+  if (!all) return;
+  const q = $('#ap-q').value.trim().toLowerCase();
+  $$('#ap-chips .chip').forEach(c => {
+    const f = c.dataset.f, n = f === 'all' ? all.length : all.filter(p => p[f]).length;
+    c.textContent = `${FILTERS[f]} ${n}`;
+    c.setAttribute('aria-pressed', f === S.apF);
+  });
+  const rows = all.filter(p => (S.apF === 'all' || p[S.apF]) &&
+    (!q || `${p.name} ${p.displayName} ${p.pid} ${p.serviceNames || ''}`.toLowerCase().includes(q)));
+  const gs = groupProcs(rows);
+  if (!S.apSel || !gs.some(g => g.key === S.apSel)) S.apSel = gs[0]?.key ?? null;
+
+  let h = '';
+  for (const g of gs) {
+    const multi = g.kids.length > 1, open = S.apOpen.has(g.key);
+    const why = noActs(g.key, g.kids);
+    const d = S.done[g.key];
+    const acts = d ? `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>` : why ? why :
+      `<div class="acts"><button class="btn" data-act="${S.suspended.has(g.key) ? 'resume' : 'suspend'}" data-key="${esc(g.key)}" data-name="${esc(g.display)}">${S.suspended.has(g.key) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-key="${esc(g.key)}" data-name="${esc(g.display)}">Kill</button></div>`;
+    const nm = multi
+      ? `<button class="tog" aria-expanded="${open}" data-t="${esc(g.key)}" data-s="apps"><svg class="i"><use href="#i-chev"/></svg>${esc(g.display)}</button>`
+      : `<span class="tog" style="padding-left:22px">${esc(g.display)}</span>`;
+    const exe = g.display.toLowerCase() !== g.key ? `<span class="meta">${esc(g.name)}</span>` : '';
+    h += `<tr class="pick${S.apSel === g.key ? ' sel' : ''}" data-sel="${esc(g.key)}"><td class="name"><div class="lead">${nm}${exe}${multi ? `<span class="meta">${g.kids.length} processes</span>` : ''}</div></td><td class="tags">${tagsFor(g.kids)}</td><td class="r">${multi ? '–' : g.kids[0].pid}</td><td class="r">${g.cpu.toFixed(1)}%</td><td class="r">${fmtMem(g.mem)}</td><td class="r"><b>${pw(g.pw)}</b></td><td class="r">${acts}</td></tr>`;
+    if (S.confirm?.scope === 'apps' && S.confirm.key === g.key) h += confirmRow(7);
+    if (open) for (const p of g.kids) {
+      const dd = S.done['p' + p.pid];
+      const pwhy = noActs(p.name, [p]);
+      const pa = dd ? `<span class="done${dd.bad ? ' bad' : ''}">${esc(dd.msg)}</span>` : pwhy ? pwhy :
+        `<div class="acts"><button class="btn" data-act="${S.suspended.has('p' + p.pid) ? 'resume' : 'suspend'}" data-pid="${p.pid}" data-name="${esc(p.name)}">${S.suspended.has('p' + p.pid) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-pid="${p.pid}" data-name="${esc(p.name)} ${p.pid}">Kill</button></div>`;
+      h += `<tr class="sub"><td class="name"><div class="lead">${esc(p.name)} ${p.pid}${p.serviceNames ? `<span class="meta">${esc(p.serviceNames)}</span>` : ''}</div></td><td class="tags">${tagsFor([p])}</td><td class="r">${p.pid}</td><td class="r">${p.cpuPercent.toFixed(1)}%</td><td class="r">${fmtMem(p.workingSetBytes)}</td><td class="r">${pw(p.powerMw)}</td><td class="r">${pa}</td></tr>`;
+      if (S.confirm?.scope === 'apps' && S.confirm.key === 'p' + p.pid) h += confirmRow(7);
+    }
+  }
+  $('#ap-body').innerHTML = h;
+  $('#ap-empty').hidden = gs.length > 0;
+  renderSel(gs.find(g => g.key === S.apSel));
+}
+function renderSel(g) {
+  const box = $('#ap-sel');
+  if (!g) { box.innerHTML = '<h2 class="cap">Selected</h2><div class="hint">Select a process to see its details.</div>'; return; }
+  const k = g.kids[0], byPid = new Map(S.procs.map(p => [p.pid, p]));
+  const parent = byPid.get(k.parentPid);
+  const svcs = [...new Set(g.kids.flatMap(p => (p.serviceNames || '').split(',').filter(Boolean)))];
+  const pids = g.kids.map(p => p.pid);
+  const kv = (a, b) => `<span class="muted">${a}</span><span style="overflow-wrap:anywhere">${b}</span>`;
+  box.innerHTML = `<h2 class="cap">Selected · ${esc(g.name)}</h2><div class="kv" style="font-size:var(--t-sm);row-gap:6px">
+    ${kv('Program', esc(g.display))}${kv('Path', esc(k.path || 'not readable'))}
+    ${kv(pids.length > 1 ? 'PIDs' : 'PID', pids.slice(0, 8).join(', ') + (pids.length > 8 ? ` and ${pids.length - 8} more` : ''))}
+    ${kv('Parent', parent ? `${esc(parent.name)} (${parent.pid})` : k.parentPid ? `gone (${k.parentPid})` : '–')}
+    ${svcs.length ? kv('Services', esc(svcs.join(', '))) : ''}
+    ${kv('CPU', g.cpu.toFixed(1) + '%')}${kv('Memory', fmtMem(g.mem))}${kv('Power now', S.status?.onAc ? 'not attributed on AC' : `<span class="${g.pw >= 1000 ? 'pill-bad' : ''}">${fmtW(g.pw)} (est.)</span>`)}
+    ${kv('Type', tagsFor(g.kids))}</div>`;
+}
+$('#ap-body').addEventListener('click', e => {
+  if (tableClick('apps', e)) return;
+  const r = e.target.closest('[data-sel]');
+  if (r) { S.apSel = r.dataset.sel; renderApps(); }
+});
+$('#ap-q').oninput = renderApps;
+$$('#ap-chips .chip').forEach(c => c.onclick = () => { S.apF = c.dataset.f; renderApps(); });
+$('#ap-clear').onclick = () => { $('#ap-q').value = ''; S.apF = 'all'; renderApps(); };
+
+/* ---------- sleep ---------- */
+const FLAG_LOSS = 3; // percent lost in one night that is marked in rust
+$$('#sl-seg button').forEach(b => b.onclick = () => {
+  S.slDays = +b.dataset.d;
+  $$('#sl-seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  loadSleep(true);
+});
+async function loadSleep(initial) {
+  if (initial) { $('#sl-body').innerHTML = skelRows(4, 6); clearError('#sl-error'); }
+  try {
+    const now = Date.now(), from = S.slDays === 1 ? now - 86400e3 : (() => { const d = new Date(now - (S.slDays - 1) * 86400e3); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+    const r = await call('sleep_sessions', { fromUtc: iso(from), toUtc: iso(now + 60e3) });
+    let days = null;
+    try {
+      const sr = await call('battery_series', { fromUtc: iso(from), toUtc: iso(now + 60e3), maxPoints: 2000 });
+      days = new Set((sr.points || []).map(p => { const d = new Date(Date.parse(p[0])); d.setHours(0, 0, 0, 0); return d.getTime(); }));
+    } catch { /* unknown: draw every day as having data */ }
+    S.slData = { from, now, days, list: (r || []).map(s => ({ a: Date.parse(s.sleepUtc), b: Date.parse(s.resumeUtc), dur: s.durationSeconds, lost: s.percentLost, detail: s.detail })) };
+    clearError('#sl-error');
+    renderSleep();
+  } catch (e) {
+    S.slData = null; $('#sl-body').innerHTML = ''; $('#sleepbars').innerHTML = ''; $('#sl-note').textContent = '';
+    showError('#sl-error', e, () => loadSleep(true));
+  } finally { loaded.sleep = true; }
+}
+function renderSleep() {
+  const { from, now, list, days } = S.slData;
+  const sorted = [...list].sort((a, b) => b.a - a.a);
+  $('#n-sleep').textContent = list.length ? `${list.length} ${S.slDays === 7 ? 'this wk' : S.slDays === 1 ? 'in 24 h' : 'in 30 d'}` : '';
+  $('#sl-cap').textContent = `Sleep sessions, ${S.slDays === 1 ? 'last 24 hours' : 'last ' + S.slDays + ' days'}`;
+
+  // table
+  let h = '';
+  for (const s of sorted) {
+    const lost = s.lost, hrs = s.dur / 3600, perH = hrs > 0 ? lost / hrs : 0;
+    const note = s.detail && !/^-?\d+% lost$/.test(s.detail) ? esc(s.detail) : '<span class="muted">–</span>';
+    h += `<tr class="${lost >= FLAG_LOSS ? 'flag' : ''}"><td>${dayLabel(s.a)} · ${hm(s.a)}</td><td class="r">${fmtDur(s.dur)}</td><td class="r">${lost < 0 ? '+' + (-lost) : lost}%</td><td class="r">${perH.toFixed(1)}%/h</td><td>${dayLabel(s.b)} · ${hm(s.b)}</td><td>${note}</td></tr>`;
+  }
+  if (!sorted.length) h = `<tr><td colspan="6" class="empty">No sleep recorded in this period. A sleep appears here once the laptop has slept and woken while the service was running.</td></tr>`;
+  else {
+    const dur = sorted.reduce((p, s) => p + s.dur, 0), lost = sorted.reduce((p, s) => p + Math.max(0, s.lost), 0);
+    h += `<tr class="tot"><td>This period</td><td class="r">${fmtDur(dur)}</td><td class="r">${lost}%</td><td class="r">${dur > 0 ? (lost / (dur / 3600)).toFixed(1) : '0.0'}%/h</td><td>${sorted.length} ${sorted.length === 1 ? 'sleep' : 'sleeps'}</td><td></td></tr>`;
+  }
+  $('#sl-body').innerHTML = h;
+  $('#sl-note').textContent = `Sleeps come from Windows' sleep and wake events while the service is running; gaps between samples are only a fallback. Nights that lose ${FLAG_LOSS}% or more are marked in rust. Wake source is shown when Windows reported it.`;
+
+  // per-night bars: one bar per local date, the percent lost by sleeps that began that date
+  const nights = [];
+  for (let d = new Date(from); d.getTime() <= now; d.setDate(d.getDate() + 1)) {
+    const day0 = new Date(d); day0.setHours(0, 0, 0, 0);
+    const k = day0.getTime();
+    if (!nights.some(n => n.k === k)) nights.push({ k, label: day0, lost: 0, has: !days || days.has(k) });
+  }
+  for (const s of list) { const d = new Date(s.a); d.setHours(0, 0, 0, 0); const n = nights.find(x => x.k === d.getTime()); if (n) n.lost += Math.max(0, s.lost); }
+  const mx = Math.max(FLAG_LOSS + 1, ...nights.map(n => n.lost)), n = nights.length;
+  const gapX = n > 12 ? 6 : 30, bw = Math.min(110, (860 - (n - 1) * gapX) / n), x0 = 20;
+  let s = `<defs><pattern id="sh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-width="1" opacity=".35"/></pattern></defs><line x1="0" x2="900" y1="120" y2="120" stroke="var(--rule)"/>`;
+  nights.forEach((nt, i) => {
+    const x = x0 + i * (bw + gapX), hgt = nt.lost / mx * 90, hot = nt.lost >= FLAG_LOSS;
+    if (!nt.has) {
+      s += n > 12 ? `<text transform="translate(${x + bw / 2 + 4} 114) rotate(-90)" font-size="11" fill="var(--ink-3)">no data</text>`
+        : `<text x="${x + bw / 2}" y="114" text-anchor="middle" font-size="12" fill="var(--ink-3)">no data</text>`;
+      s += `<text x="${x + bw / 2}" y="138" text-anchor="middle" font-size="11" fill="var(--ink-3)">${n > 10 ? nt.label.getDate() : nt.label.toLocaleDateString('en-GB', { weekday: 'short' })}</text>`;
+      return;
+    }
+    if (hgt > 0) s += `<rect x="${x}" y="${120 - hgt}" width="${bw}" height="${hgt}" fill="${hot ? 'var(--debit)' : 'url(#sh)'}" stroke="${hot ? 'var(--debit)' : 'var(--ink)'}" stroke-width="1"/>`;
+    s += `<text x="${x + bw / 2}" y="${114 - hgt}" text-anchor="middle" font-size="12" font-weight="600" fill="${hot ? 'var(--debit-ink)' : 'var(--ink)'}">${nt.lost}%</text>`;
+    s += `<text x="${x + bw / 2}" y="138" text-anchor="middle" font-size="11" fill="var(--ink-3)">${n > 10 ? nt.label.getDate() : nt.label.toLocaleDateString('en-GB', { weekday: 'short' })}</text>`;
+  });
+  const total = nights.reduce((p, x) => p + x.lost, 0), hotN = nights.filter(x => x.lost >= FLAG_LOSS).length;
+  $('#sleepbars').innerHTML = s;
+  const missing = nights.filter(x => !x.has).length;
+  if (missing) $('#sl-note').textContent += ` No samples were recorded on ${missing} ${missing === 1 ? 'day' : 'days'} of this period: the monitor wasn't running, so those days show no data and the totals are low.`;
+  $('#sleepbars').setAttribute('aria-label', `Percent lost per night over ${n} ${n === 1 ? 'day' : 'days'}: ${total} percent in total, ${hotN} ${hotN === 1 ? 'night' : 'nights'} at ${FLAG_LOSS} percent or more.`);
+}
+
+/* ---------- rules ---------- */
+const clone = o => JSON.parse(JSON.stringify(o));
+const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
+function setPath(o, p, v) { const ks = p.split('.'), last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; }
+const ruDirty = () => !!S.ru && JSON.stringify(S.ru.draft) !== JSON.stringify(S.ru.saved);
+const ruErr = p => S.ru?.errors?.[p] ? `<span class="ferr" role="alert">${esc(S.ru.errors[p])}</span>` : '';
+const ruBad = p => S.ru?.errors?.[p] ? ' bad' : '';
+const numIn = (p, label, w) => `<input data-p="${p}" data-t="num" inputmode="decimal" value="${esc(getPath(S.ru.draft, p))}" aria-label="${esc(label)}"${w ? ` style="width:${w}px"` : ''} class="${ruBad(p).trim()}">`;
+const txtIn = (p, label) => `<input class="txt${ruBad(p)}" data-p="${p}" data-t="text" value="${esc(getPath(S.ru.draft, p))}" aria-label="${esc(label)}" placeholder="program.exe" spellcheck="false" autocomplete="off">`;
+const sw = (p, label) => `<button class="switch" role="switch" aria-checked="${!!getPath(S.ru.draft, p)}" aria-label="${esc(label)}" data-p="${p}" data-t="bool"><i></i></button>`;
+
+async function loadRules(initial) {
+  if (initial) clearError('#ru-error');
+  try {
+    const [r, al] = await Promise.all([call('rules_get'), call('alerts', { sinceUtc: iso(Date.now() - 7 * 86400e3) })]);
+    S.ruAlerts = al || [];
+    const keep = S.ru && ruDirty();
+    S.prot = new Set([...(r.builtInProtected || []), ...(r.config?.extraProtected || [])].map(normProt));
+    S.ru = { saved: r.config, saver: r.saver, builtin: r.builtInProtected, errors: keep ? S.ru.errors : {}, draft: keep ? S.ru.draft : clone(r.config) };
+    clearError('#ru-error');
+    renderRules();
+  } catch (e) {
+    S.ru = null; $('#ru-form').innerHTML = ''; $('#ru-aside').innerHTML = '';
+    showError('#ru-error', e, () => loadRules(true));
+  } finally { loaded.rules = true; }
+}
+
+function renderRules() {
+  const d = S.ru.draft;
+  const killRows = d.autoKill.map((k, i) => `<tr>
+      <td>${txtIn(`autoKill.${i}.name`, 'Process name')}${ruErr(`autoKill.${i}.name`)}</td>
+      <td><span class="field">Above ${numIn(`autoKill.${i}.cpuPercent`, 'CPU percent')} % CPU for ${numIn(`autoKill.${i}.minutes`, 'Minutes')} min</span></td>
+      <td class="pill-bad">Stop it automatically</td>
+      <td class="r">${sw(`autoKill.${i}.onBatteryOnly`, 'Only on battery')}</td>
+      <td class="r"><button class="btn rm" data-act="rm" data-list="autoKill" data-i="${i}" aria-label="Remove rule for ${esc(k.name || 'this process')}">Remove</button></td></tr>`).join('');
+  const susRows = d.batterySaver.suspend.map((n, i) => `<tr>
+      <td>${txtIn(`batterySaver.suspend.${i}`, 'Program to suspend')}${ruErr(`batterySaver.suspend.${i}`)}</td>
+      <td class="r"><button class="btn rm" data-act="rm" data-list="batterySaver.suspend" data-i="${i}" aria-label="Remove ${esc(n || 'this program')}">Remove</button></td></tr>`).join('');
+  const row = (label, input, p, unit = '') => `<tr><td>${label}</td><td class="r"><span class="field">${input}<span class="u">${unit}</span></span>${p ? ruErr(p) : ''}</td></tr>`;
+
+  $('#ru-form').innerHTML = `
+    <h2 class="sec">Stuck processes</h2>
+    <table>
+      <thead><tr><th scope="col">Process</th><th scope="col">When</th><th scope="col">Then</th><th scope="col" class="r">On battery only</th><th scope="col" class="r"><span class="sr">Remove</span></th></tr></thead>
+      <tbody>
+        <tr><td>Any process</td><td><span class="field">Above ${numIn('stuckCpuPercent', 'Stuck CPU percent')} % CPU for ${numIn('stuckMinutes', 'Stuck minutes')} min</span>${ruErr('stuckCpuPercent')}${ruErr('stuckMinutes')}</td><td>Notify me</td><td class="r"><span class="hint">Always</span></td><td></td></tr>
+        ${killRows}
+      </tbody>
+    </table>
+    ${ruErr('autoKill')}
+    <div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn" data-act="add" data-list="autoKill">Add auto-kill rule</button></div>
+    <p class="note">A listed process is stopped on its own when one copy averages that much CPU for that long. Protected programs are refused.</p>
+
+    <h2 class="sec">When unplugged</h2>
+    <table><tbody>
+      <tr><td>Battery saver</td><td class="r"><span class="field">${sw('batterySaver.enabled', 'Battery saver on')}<span class="u"></span></span></td></tr>
+      <tr><td>Switch power mode to best power efficiency, restore on AC</td><td class="r"><span class="field">${sw('batterySaver.switchPowerMode', 'Switch power mode')}<span class="u"></span></span></td></tr>
+    </tbody></table>
+    <table style="margin-top:var(--s3)"><caption>Suspended when unplugged, resumed when AC returns</caption><tbody>${susRows || '<tr><td colspan="2" class="muted">No programs listed.</td></tr>'}</tbody></table>
+    ${ruErr('batterySaver.suspend')}
+    <div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn" data-act="add" data-list="batterySaver.suspend">Add program</button></div>
+
+    <h2 class="sec">Alerts</h2>
+    <table><tbody>
+      ${row('Drain is faster than', numIn('drainAlertPctPerHour', 'Percent per hour'), 'drainAlertPctPerHour', '%/h')}
+      ${row('Drain is unusual when it is', numIn('unusualDrainFactor', 'Times my usual drain'), 'unusualDrainFactor', '× my usual')}
+      <tr><td>Tell me about unusual drain</td><td class="r"><span class="field">${sw('alertOnUnusualDrain', 'Alert on unusual drain')}<span class="u"></span></span></td></tr>
+      ${row('Tell me when charging reaches', numIn('highChargePct', 'High charge percent'), 'highChargePct', '%')}
+      ${row('Tell me when battery falls to', numIn('lowBatteryPct', 'Low battery percent'), 'lowBatteryPct', '%')}
+      ${row('Daily summary at', `<input class="${ruBad('dailySummaryTime').trim()}" data-p="dailySummaryTime" data-t="text" value="${esc(d.dailySummaryTime)}" aria-label="Summary time, 24 hour" placeholder="21:00">`, 'dailySummaryTime', '')}
+      <tr><td>Unexpected wake (timer, network, or unknown source with the screen left off)</td><td class="r"><span class="field">${sw('alertOnUnexpectedWake', 'Alert on unexpected wake')}<span class="u"></span></span></td></tr>
+    </tbody></table>
+    <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
+
+  const sv = S.ru.saver, hist = [...(S.ruAlerts || [])].sort((a, b) => b.utc.localeCompare(a.utc)).slice(0, 10);
+  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${txtIn(`extraProtected.${i}`, 'Protected program')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="Remove ${esc(n || 'this program')}">Remove</button></div>`).join('');
+  $('#ru-aside').innerHTML = `
+    <div class="box"><h2 class="cap">Never touched automatically</h2>
+      <div class="row"><span>Built in</span><span class="hint">Locked</span></div>
+      <div class="names">${S.ru.builtin.map(n => `<span class="tag">${esc(n)}</span>`).join('')}</div>
+      <p class="hint">Plus any program whose name starts with BatteryMonitor.</p>
+      <h2 class="cap" style="margin-top:var(--s4)">Added by you</h2>
+      ${extraRows || '<div class="hint" style="padding:4px 0">None added.</div>'}
+      ${ruErr('extraProtected')}
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-act="add" data-list="extraProtected">Add</button></div>
+    </div>
+    <div class="box"><h2 class="cap">Battery saver now</h2>
+      ${sv.active ? `<div class="row"><span>Status</span><span class="v cr">On</span></div>
+        <div class="row"><span>Suspended</span><span class="v">${sv.suspended.length ? esc(sv.suspended.map(x => `${x.name} (${x.pid})`).join(', ')) : 'none'}</span></div>
+        <div class="row"><span>Power mode changed</span><span class="v">${sv.powerModeChanged ? 'yes' : 'no'}</span></div>`
+        : `<div class="row"><span>Status</span><span class="v">Off</span></div><p class="hint">It switches on when you unplug, if it is enabled.</p>`}
+    </div>
+    <div class="box alist"><h2 class="cap">Recent alerts, last 7 days</h2>
+      ${hist.length ? collapseAlerts(hist.map(a => ({ ...a }))).map(a => `<div class="row"><span><b>${esc(alertTitle(a))}</b><br><span class="hint">${esc(a.message)}${a.count > 1 ? ` · ${a.count} times` : ''}</span></span><span class="hint">${dayLabel(Date.parse(a.utc))} ${hm(Date.parse(a.utc))}</span></div>`).join('')
+        : '<div class="hint" style="padding:4px 0">No alerts in the last 7 days.</div>'}
+    </div>`;
+  ruButtons();
+}
+
+function ruButtons() {
+  const dirty = ruDirty();
+  $('#ru-save').disabled = !dirty; $('#ru-revert').disabled = !dirty;
+}
+
+function ruEdit(el) {
+  const p = el.dataset.p, t = el.dataset.t;
+  let v;
+  if (t === 'bool') { v = el.getAttribute('aria-checked') !== 'true'; el.setAttribute('aria-checked', v); }
+  else if (t === 'num') { v = parseFloat(String(el.value).replace(',', '.')); if (Number.isNaN(v)) v = 0; }
+  else v = el.value;
+  setPath(S.ru.draft, p, v);
+  if (S.ru.errors[p]) { delete S.ru.errors[p]; el.classList.remove('bad'); el.parentElement.querySelector('.ferr')?.remove(); el.closest('td,div.row')?.querySelector('.ferr')?.remove(); }
+  $('#ru-msg').textContent = '';
+  ruButtons();
+}
+['#ru-form', '#ru-aside'].forEach(sel => {
+  $(sel).addEventListener('input', e => { if (e.target.dataset?.p && e.target.dataset.t !== 'bool') ruEdit(e.target); });
+  $(sel).addEventListener('click', e => {
+    const sw = e.target.closest('.switch[data-p]');
+    if (sw) { ruEdit(sw); return; }
+    const b = e.target.closest('[data-act]');
+    if (!b || !S.ru) return;
+    const list = getPath(S.ru.draft, b.dataset.list);
+    if (b.dataset.act === 'rm') list.splice(+b.dataset.i, 1);
+    else list.push(b.dataset.list === 'autoKill' ? { name: '', cpuPercent: 50, minutes: 5, onBatteryOnly: true } : '');
+    S.ru.errors = {};
+    renderRules();
+    if (b.dataset.act === 'add') $$(`#v-rules [data-p^="${b.dataset.list}."]`).pop()?.focus();
+  });
+});
+$('#ru-revert').onclick = () => { S.ru.draft = clone(S.ru.saved); S.ru.errors = {}; $('#ru-msg').textContent = ''; clearError('#ru-error'); renderRules(); };
+$('#ru-save').onclick = async () => {
+  const btn = $('#ru-save'); btn.disabled = true; $('#ru-msg').textContent = 'Saving';
+  try {
+    const r = await call('rules_set', { rules: S.ru.draft });
+    if (r.ok) {
+      S.ru.saved = r.config; S.ru.draft = clone(r.config); S.ru.errors = {};
+      clearError('#ru-error'); $('#ru-msg').textContent = 'Saved. In effect now.';
+      renderRules();
+    } else {
+      S.ru.errors = {}; const general = [];
+      for (const x of r.errors) { if (x.field && !S.ru.errors[x.field]) S.ru.errors[x.field] = x.message; else general.push(x.message); }
+      $('#ru-msg').textContent = '';
+      renderRules();
+      const missed = r.errors.filter(x => !x.field || !$(`#v-rules [data-p="${x.field}"]`)).map(x => x.message);
+      $('#ru-error').innerHTML = `<div class="errbox" role="alert"><svg class="i"><use href="#i-warn"/></svg><div><b>Not saved</b><p>Fix the marked fields${missed.length ? ': ' + esc(missed.join(' ')) : '.'}</p></div></div>`;
+    }
+  } catch (e) {
+    $('#ru-msg').textContent = '';
+    showError('#ru-error', e, () => { clearError('#ru-error'); });
+    ruButtons();
+  }
+};
+
+/* ---------- health ---------- */
+const friendly = n => { n = String(n).replace(/\.exe$/i, ''); return n.charAt(0).toUpperCase() + n.slice(1); };
+const fmtGain = m => { m = Math.max(1, Math.round(m)); return '~' + (m >= 60 ? `${Math.floor(m / 60)} h ${pad(m % 60)} m` : `${m} min`); };
+const fmtMwh = n => Math.round(n).toLocaleString('en-GB') + ' mWh';
+const signed = (v, d = 1) => (v < 0 ? '−' : v > 0 ? '+' : '') + Math.abs(v).toFixed(d) + '%';
+const monthLabel = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+const monthShort = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-GB', { month: 'short' });
+const minsText = m => m >= 0.5 ? fmtDur(m * 60) : '0 m';
+const hoursText = h => h >= 0.01 ? fmtDur(h * 3600) : '0 m';
+
+function navHealth() {
+  const he = S.he;
+  $('#n-health').textContent = he?.hasData ? Math.round(he.current.percentOfDesign) + '%' : '';
+}
+async function loadHealth(initial) {
+  if (initial) clearError('#he-error');
+  try {
+    S.he = await call('health');
+    clearError('#he-error');
+    renderHealth();
+  } catch (e) {
+    S.he = null; navHealth();
+    $('#he-body').innerHTML = ''; $('#he-aside').innerHTML = '<h2 class="cap">Battery</h2><div class="hint">No data.</div>';
+    showError('#he-error', e, () => loadHealth(true));
+  } finally { loaded.health = true; }
+}
+function healthChart(ms) {
+  const pts = ms.slice(-12);
+  if (pts.length < 2) return '<p class="hint" style="padding:var(--s4) 0">The chart needs readings from at least two months.</p>';
+  const W = 520, H = 180, x0 = 40, x1 = 506, y0 = 14, y1 = 150;
+  const mi = m => +m.slice(0, 4) * 12 + +m.slice(5, 7);
+  const a = mi(pts[0].month), b = mi(pts[pts.length - 1].month);
+  const vals = pts.map(p => p.percentOfDesign);
+  let lo = Math.floor(Math.min(...vals) - 1), hi = Math.ceil(Math.max(...vals) + 0.5);
+  if (hi - lo < 4) lo = hi - 4;
+  const X = m => x0 + (x1 - x0) * (b === a ? 0 : (mi(m) - a) / (b - a)), Y = v => y0 + (y1 - y0) * (hi - v) / (hi - lo);
+  let s = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4;
+    s += `<line x1="${x0}" x2="${x1}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--hair)"/><text x="${x0 - 6}" y="${Y(v) + 4}" font-size="11" text-anchor="end" fill="var(--ink-3)">${v.toFixed(0)}</text>`;
+  }
+  const step = pts.length > 8 ? 2 : 1;
+  pts.forEach((p, i) => { if ((pts.length - 1 - i) % step === 0) s += `<text x="${X(p.month)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="var(--ink-3)">${monthShort(p.month)}</text>`; });
+  s += `<polyline fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round" points="${pts.map(p => `${X(p.month).toFixed(1)},${Y(p.percentOfDesign).toFixed(1)}`).join(' ')}"/>`;
+  const last = pts[pts.length - 1];
+  s += `<circle cx="${X(last.month)}" cy="${Y(last.percentOfDesign)}" r="5" fill="var(--paper)" stroke="var(--ink)" stroke-width="2.5"/><text x="${X(last.month) - 9}" y="${Y(last.percentOfDesign) - 9}" text-anchor="end" font-size="12" font-weight="600" fill="var(--ink)">${last.percentOfDesign.toFixed(1)}%</text>`;
+  const first = pts[0];
+  return `<svg width="100%" height="180" viewBox="0 0 ${W} ${H}" role="img" aria-label="Capacity as a percent of design, from ${first.percentOfDesign.toFixed(1)} percent in ${monthLabel(first.month)} to ${last.percentOfDesign.toFixed(1)} percent in ${monthLabel(last.month)}">${s}</svg>`;
+}
+function renderHealth() {
+  const he = S.he, body = $('#he-body'), aside = $('#he-aside');
+  navHealth();
+  if (!he.hasData) {
+    body.innerHTML = `<div class="box later"><svg class="i"><use href="#i-info"/></svg><div><b>No battery report yet</b><p>The service asks Windows for its battery report once a day, and when it starts without one for today. ${he.error ? esc(he.error) : 'None has been read yet.'}</p></div></div>`;
+    aside.innerHTML = '<h2 class="cap">Battery</h2><div class="hint">No details yet.</div>';
+    return;
+  }
+  const c = he.current, ms = he.months;
+  const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
+  const lost = c.lostLast6MonthsPct;
+  const table = [...ms].reverse().slice(0, 12).map(m => `<tr class="${m.changePct != null && m.changePct <= -1 ? 'flag' : ''}"><td>${monthLabel(m.month)}</td><td class="r">${fmtMwh(m.fullMwh)}</td><td class="r">${m.percentOfDesign.toFixed(1)}%</td><td class="r">${m.cycles ?? '–'}</td><td class="r">${m.changePct == null ? '–' : signed(m.changePct)}</td></tr>`).join('');
+  body.innerHTML = `
+    <div class="grid2" style="margin-top:var(--s5)">
+      <div>${row('<b>Capacity left</b>', c.percentOfDesign.toFixed(1) + '% of original')}
+        ${row('Full charge now', fmtMwh(c.fullMwh))}
+        ${row('Designed for', fmtMwh(c.designMwh))}
+        ${row('Charge cycles', c.cycles ?? '–')}
+        ${row('Change in the last 6 months', lost == null ? '–' : signed(lost), lost != null && lost < 0 ? 'db' : '')}
+      </div>
+      <div><h2 class="cap">Capacity, last ${Math.min(12, ms.length)} months</h2>${healthChart(ms)}</div>
+    </div>
+    <p class="note">${c.cycles != null ? `Windows reports ${c.cycles} charge cycles. ` : ''}Time spent at 100% on the charger speeds wear; see Charging.${lost == null ? ' The 6-month change needs a reading from 6 months ago.' : ''}</p>
+    <h2 style="margin-top:var(--s6)">Readings</h2>
+    <table class="tight"><caption class="sr">Last reading of each month</caption><thead><tr><th scope="col">Month</th><th scope="col" class="r">Full charge</th><th scope="col" class="r">Of design</th><th scope="col" class="r">Cycles</th><th scope="col" class="r">Change</th></tr></thead><tbody>${table}</tbody></table>
+    <p class="note">Each month shows its last reading. Months before the service started come from the weekly history inside Windows' battery report. Rows that lost 1 point or more in a month are marked.</p>`;
+  const rep = he.lastReportUtc ? Date.parse(he.lastReportUtc) : null;
+  const today = rep && new Date(rep).toDateString() === new Date().toDateString();
+  aside.innerHTML = `<h2 class="cap">Battery</h2>
+    ${row('Model', esc(c.model || '–'))}${row('Manufacturer', esc(c.manufacturer || '–'))}${row('Chemistry', esc(c.chemistry || '–'))}
+    ${row('Last report', rep ? (today ? 'Today ' : dayLabel(rep) + ' ') + hm(rep) : '–')}
+    ${he.error ? `<p class="hint" style="margin-top:var(--s2)">The latest attempt failed: ${esc(he.error)}</p>` : ''}`;
+}
+
+/* ---------- charging ---------- */
+S.chDays = 7;
+$$('#ch-seg button').forEach(b => b.onclick = () => {
+  S.chDays = +b.dataset.d;
+  $$('#ch-seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  loadCharging(true);
+});
+async function loadCharging(initial) {
+  if (initial) clearError('#ch-error');
+  try {
+    const [d, r] = await Promise.all([call('charging', { days: S.chDays }), call('rules_get').catch(() => null)]);
+    S.ch = d; S.chRules = r?.config ?? null;
+    clearError('#ch-error');
+    renderCharging();
+  } catch (e) {
+    S.ch = null; $('#ch-body').innerHTML = ''; $('#ch-aside').innerHTML = '<h2 class="cap">Charge alerts</h2><div class="hint">No data.</div>';
+    showError('#ch-error', e, () => loadCharging(true));
+  } finally { loaded.charging = true; }
+}
+function histChart(d) {
+  const W = 520, H = 190, x0 = 12, bw = 38, gap = 8, base = 150, top = 22;
+  const mx = Math.max(0.5, ...d.histogram);
+  let s = `<defs><pattern id="hh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-width="1" opacity=".35"/></pattern></defs><line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--rule)"/>`;
+  d.histogram.forEach((h, i) => {
+    const x = x0 + i * (bw + gap), hg = h / mx * (base - top), hot = d.recommend && i === 9;
+    if (hg > 0.5) s += `<rect x="${x}" y="${base - hg}" width="${bw}" height="${hg}" fill="${hot ? 'var(--debit)' : 'url(#hh)'}" stroke="${hot ? 'var(--debit)' : 'var(--ink)'}" stroke-width="1"/>`;
+    if (h >= 0.05) s += `<text x="${x + bw / 2}" y="${base - hg - 6}" text-anchor="middle" font-size="11" font-weight="600" fill="${hot ? 'var(--debit-ink)' : 'var(--ink)'}">${h >= 10 ? Math.round(h) : h.toFixed(1)}</text>`;
+    s += `<text x="${x + bw / 2}" y="${base + 16}" text-anchor="middle" font-size="11" fill="var(--ink-3)">${i * 10}</text>`;
+  });
+  s += `<text x="${W / 2}" y="${H - 6}" text-anchor="middle" font-size="11" fill="var(--ink-3)">Charge level, % (hours in each band of 10)</text>`;
+  const top1 = d.histogram.indexOf(Math.max(...d.histogram));
+  return `<svg width="100%" height="190" viewBox="0 0 ${W} ${H}" role="img" aria-label="${mx > 0.5 ? `Most time is spent between ${top1 * 10} and ${top1 === 9 ? 100 : top1 * 10 + 9} percent` : 'No charge history yet'}">${s}</svg>`;
+}
+function renderCharging() {
+  const d = S.ch, body = $('#ch-body');
+  const wk = S.chDays === 7;
+  const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
+  if (!(d.dataHours > 0)) {
+    body.innerHTML = `<div class="box later"><svg class="i"><use href="#i-info"/></svg><div><b>No charge history yet</b><p>The service records the charge level every few seconds. Habits appear here after it has been running for a while.</p></div></div>`;
+    renderChargeAside();
+    return;
+  }
+  const speed = d.avgChargeMw ? `${Math.round(d.avgChargeMw / 1000)} W${d.minutesTo90 ? ' · ' + fmtDur(d.minutesTo90 * 60) + ' to 90%' : ''}` : '–';
+  const sess = d.sessions.map(s => `<tr class="${s.minutesAt95 >= 240 ? 'flag' : ''}"><td>${dayLabel(Date.parse(s.pluggedInUtc))} · ${hm(Date.parse(s.pluggedInUtc))}</td><td class="r">${s.fromPct}%</td><td class="r">${s.toPct}%</td><td class="r">${minsText(s.minutesOnCharger)}</td><td class="r">${minsText(s.minutesAt95)}</td></tr>`).join('')
+    || `<tr><td colspan="5" class="empty">No charge sessions in this period.</td></tr>`;
+  body.innerHTML = `
+    <div class="grid2" style="margin-top:var(--s5)">
+      <div>${row('<b>Plugged in at 95% or more</b>', hoursText(d.hoursAt95) + (wk ? ' this week' : ` in 30 days · ${hoursText(d.hoursAt95PerWeek)} a week`), d.recommend ? 'db' : '')}
+        ${row('Deep drains below 10%', d.deepDrains)}
+        ${row('Charge sessions', d.sessionCount)}
+        ${row('Usual range', d.usualLowPct != null ? `${d.usualLowPct}% → ${d.usualHighPct}%` : '–')}
+        ${row('Charging speed, average', speed)}
+      </div>
+      <div><h2 class="cap">Time spent at each charge level</h2>${histChart(d)}</div>
+    </div>
+    <h2 style="margin-top:var(--s6)">Charge sessions</h2>
+    <table class="tight"><caption class="sr">Charge sessions, ${wk ? 'last 7 days' : 'last 30 days'}</caption><thead><tr><th scope="col">Plugged in</th><th scope="col" class="r">From</th><th scope="col" class="r">To</th><th scope="col" class="r">On charger</th><th scope="col" class="r">At 95%+</th></tr></thead><tbody>${sess}</tbody></table>
+    <p class="note">${d.sessionCount > d.sessions.length ? `Newest ${d.sessions.length} of ${d.sessionCount} sessions. ` : ''}Based on ${d.dataHours < 10 ? d.dataHours.toFixed(1) : Math.round(d.dataHours)} h of samples. Usual range is the 10th to 90th percentile of the charge while on battery. Sessions of 4 h or more at 95%+ are marked.${d.approxBeforeUtc ? ` Before ${dayLabel(Date.parse(d.approxBeforeUtc))} only hourly summaries exist: they count toward the hours and the bars, not the sessions, and are approximate.` : ''}</p>
+    ${d.recommend ? `<div class="box" style="margin-top:var(--s6)"><h2 class="cap">Recommendation</h2><p>The laptop spends about ${Math.round(d.hoursAt95PerWeek)} h a week at 95% or more on the charger. Turning on <b>Conservation Mode</b> in Lenovo Vantage holds the charge at about 80% while plugged in and slows wear.</p></div>` : ''}`;
+  renderChargeAside();
+}
+function renderChargeAside() {
+  const r = S.chRules;
+  $('#ch-aside').innerHTML = `<h2 class="cap">Charge alerts</h2>` + (r
+    ? `<div class="row"><span>Tell me when charging reaches</span><span class="v">${r.highChargePct}%</span></div>
+       <div class="row"><span>Tell me when battery falls to</span><span class="v">${r.lowBatteryPct}%</span></div>
+       <p class="hint" style="margin-top:var(--s2)">A reminder about time at 95% or more is sent at most once a week.</p>
+       <div class="acts" style="justify-content:flex-start;margin-top:var(--s3)"><button class="btn" id="ch-rules">Edit in Rules</button></div>`
+    : '<div class="hint">Rules are not available.</div>');
+  $('#ch-rules')?.addEventListener('click', () => show('rules'));
+}
+
+/* ---------- screen (Statement aside) ---------- */
+async function loadScreen() {
+  try {
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    S.screen = await call('screen_split', { fromUtc: iso(d0), toUtc: iso(Date.now() + 60e3) });
+    renderScreen();
+  } catch (e) { $('#screen-box').innerHTML = '<div class="hint">No data.</div>'; }
+}
+function renderScreen() {
+  const s = S.screen, box = $('#screen-box');
+  if (!s) return;
+  if (!s.known) { box.innerHTML = '<div class="hint">No screen events recorded yet. The tray app reports when the display turns on or off, so this fills in once it has been running.</div>'; return; }
+  const row = (k, sec, mwh) => `<div class="row"><span>${k}</span><span class="v">${sec > 0 ? fmtDur(sec) + (mwh > 0 ? ' · ' + fmtWh(mwh) : '') : '–'}</span></div>`;
+  box.innerHTML = row('Screen on', s.onSeconds, s.onMwh) + row('Screen off, awake', s.offAwakeSeconds, s.offAwakeMwh) + row('Asleep', s.asleepSeconds, s.asleepMwh)
+    + '<p class="hint" style="margin-top:var(--s2)">Energy is measured at the battery, so time on AC adds time only. Time before the first screen event is left out.</p>';
+}
+
+/* ---------- startup ---------- */
+S.su = { data: null, changes: [], confirm: null, msg: {} };
+const stateText = s => ({ enabled: 'starts with Windows', disabled: 'off', Automatic: 'automatic start', AutomaticDelayed: 'automatic start, delayed', Manual: 'manual start' }[s] ?? s);
+const kindTag = k => k === 'task' ? ' · scheduled task' : k === 'service' ? ' · service' : '';
+const whenText = t => `${dayLabel(t)} · ${hm(t)}`;
+async function loadStartup(initial) {
+  if (initial) clearError('#su-error');
+  try {
+    const [d, ch] = await Promise.all([call('startup_list'), call('startup_changes').catch(() => [])]);
+    S.su.data = d; S.su.changes = Array.isArray(ch) ? ch : [];
+    clearError('#su-error');
+    renderStartup();
+  } catch (e) {
+    S.su.data = null; $('#su-body').innerHTML = '';
+    $('#su-aside').innerHTML = '<h2 class="cap">If you turn off the flagged items</h2><div class="hint">No data.</div>';
+    showError('#su-error', e, () => loadStartup(true));
+  } finally { loaded.startup = true; }
+}
+function suMsg(id) {
+  const m = S.su.msg[id];
+  return m ? `<div class="hint" role="status" style="${m.bad ? 'color:var(--debit-ink);font-weight:600' : 'color:var(--credit);font-weight:600'}">${esc(m.text)}</div>` : '';
+}
+function suConfirmRow(cols) {
+  const c = S.su.confirm;
+  const text = c.undo ? `Put <b>${esc(c.name)}</b> back to how it was (${esc(stateText(c.restore))})?`
+    : c.enable ? `Turn <b>${esc(c.name)}</b> back on? It will start with Windows again.`
+    : `Turn off <b>${esc(c.name)}</b>? It stays installed and nothing is deleted. You can turn it back on here.`;
+  return `<tr class="confirm"><td colspan="${cols}"><div class="box" style="border:0;background:none;padding:0"><span>${text}</span><button class="btn pri" data-su-yes>${c.undo ? 'Put it back' : c.enable ? 'Turn on' : 'Turn off'}</button><button class="btn" data-su-no>Cancel</button></div></td></tr>`;
+}
+function renderStartup() {
+  const d = S.su.data, c = S.su.confirm;
+  if (!d) return;
+  const rows = d.items.map(i => {
+    const stateLabel = i.kind === 'service' ? (i.startType === 'AutomaticDelayed' ? 'Automatic, delayed' : 'Automatic') : i.enabled ? 'On' : 'Off';
+    const btn = i.enabled
+      ? `<button class="btn" data-su-id="${esc(i.id)}" data-en="0">Turn off</button>`
+      : `<button class="btn" data-su-id="${esc(i.id)}" data-en="1">Turn on</button>`;
+    const row = `<tr class="${i.flagged ? 'flag' : ''}${i.enabled ? '' : ' suoff'}"><td>${esc(i.name)}${i.detail ? `<div class="hint">${esc(i.detail)}</div>` : ''}${suMsg(i.id)}</td><td class="src">${esc(i.source)}</td>
+      <td class="r">${i.energyMwh == null ? '–' : fmtWh(i.energyMwh)}</td><td class="r">${i.perDayMwh == null ? '–' : fmtWh(i.perDayMwh)}</td>
+      <td class="r"><div class="stcell"><span class="${i.enabled ? '' : 'hint'}">${stateLabel}</span>${btn}</div></td></tr>`;
+    return row + (c && !c.undo && c.id === i.id ? suConfirmRow(5) : '');
+  }).join('') || `<tr><td colspan="5" class="empty">Nothing else starts with Windows.</td></tr>`;
+  const hidden = `Windows items hidden: ${d.windowsHidden}` + (d.protectedHidden ? ` · Protected and Battery Monitor items hidden: ${d.protectedHidden}` : '');
+
+  const now = Date.now();
+  const changes = S.su.changes.map(ch => {
+    const t = Date.parse(ch.utc), end = ch.undoneUtc ? Date.parse(ch.undoneUtc) : now;
+    const off = ch.new === 'disabled' || ch.new === 'Manual';
+    const saved = off && ch.perDayMwh != null ? '~' + fmtWh(ch.perDayMwh * Math.max(0, end - t) / 864e5) : '–';
+    const what = ch.kind === 'service' ? `Start type: ${stateText(ch.prev)} → ${stateText(ch.new)}` : off ? 'Stopped starting with Windows' : 'Started with Windows again';
+    const act = ch.undoneUtc ? `<span class="hint">${off ? 'Turned back on' : 'Turned back off'} ${esc(whenText(Date.parse(ch.undoneUtc)))}</span>`
+      : `<button class="btn" data-su-undo="${ch.id}">${off ? 'Turn back on' : 'Turn back off'}</button>`;
+    return `<tr><td>${esc(whenText(t))}</td><td>${esc(ch.name)}${esc(kindTag(ch.kind))}${suMsg(ch.itemId)}</td><td>${esc(what)}</td><td class="r">${saved}</td><td class="r">${act}</td></tr>`
+      + (c && c.undo && c.changeId === ch.id ? suConfirmRow(5) : '');
+  }).join('') || `<tr><td colspan="5" class="empty">No changes yet. Anything you turn off here is listed with a button to turn it back on.</td></tr>`;
+
+  const b = d.lastBoot, bt = Date.parse(b.bootUtc), tm = b.timing;
+  const secs = v => v < 60 ? `${Math.round(v)} s` : `${Math.floor(v / 60)} m ${String(Math.round(v % 60)).padStart(2, '0')} s`;
+  const ready = tm && (tm.servicesSeconds != null || tm.signInSeconds != null)
+    ? `<table><caption class="sr">How long the last boot took</caption><thead><tr><th scope="col">${esc(whenText(bt))}</th><th scope="col" class="r">Ready after</th></tr></thead><tbody>
+      ${tm.servicesSeconds != null ? `<tr><td>Windows services started</td><td class="r">${secs(tm.servicesSeconds)}</td></tr>` : ''}
+      ${tm.signInSeconds != null ? `<tr><td>You signed in <span class="meta">includes time at the sign-in screen</span></td><td class="r">${secs(tm.signInSeconds)}</td></tr>` : ''}
+      </tbody></table>
+      <p class="note">From the Windows System log, counted from the moment Windows started loading (firmware time before that is not included).</p>`
+    : '';
+  let boot;
+  if (b.state === 'ok' && b.apps.length) {
+    boot = `<table style="margin-top:var(--s4)"><caption class="sr">Energy in the first 10 minutes after boot</caption><thead><tr><th scope="col">${ready ? 'App' : esc(whenText(bt))}</th><th scope="col" class="r">Energy in first 10 min</th></tr></thead><tbody>
+      ${b.apps.map(a => `<tr><td>${esc(a.name)}</td><td class="r">${fmtWh(a.energyMwh)}</td></tr>`).join('')}
+      <tr><td><b>Total</b></td><td class="r"><b>${fmtWh(b.totalMwh)}</b></td></tr></tbody></table>
+      <p class="note">Estimates, from the process samples taken while the laptop ran on battery. Boot time is from the system uptime.${now - bt < 600e3 ? ' The first 10 minutes are not over yet.' : ''}</p>`;
+  } else {
+    const why = b.state === 'no_data' ? 'The service was not running in the first minutes after this boot, so nothing was measured. Once it starts with Windows, each boot is listed here.'
+      : b.state === 'on_ac' ? 'The laptop was on AC at this boot. Energy is only measured on battery.'
+      : 'No process used measurable energy in the first 10 minutes.';
+    boot = `<div class="box later" style="margin-top:var(--s3)"><svg class="i"><use href="#i-info"/></svg><div><b>Boot of ${esc(whenText(bt))}</b><p>${esc(why)}</p></div></div>`;
+  }
+
+  $('#su-body').innerHTML = `
+    <div class="tblwrap"><table style="margin-top:var(--s5)"><caption class="sr">Startup items</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Starts from</th><th scope="col" class="r" aria-sort="descending">Energy, 7 days</th><th scope="col" class="r">Per day</th><th scope="col" class="r">At startup</th></tr></thead>
+      <tbody id="su-rows">${rows}</tbody></table></div>
+    <p class="est"><svg class="i"><use href="#i-info"/></svg>Turning an item off is reversible and nothing is deleted. Items for your account are changed by this app, the rest by the background service. Energy is an estimate for the program of the same name${d.daysOfData == null ? '; per-day figures need a few hours of data' : `; per day is the 7-day figure over ${d.daysOfData.toFixed(1)} days of data`}. ${esc(hidden)}.</p>
+    <h2 style="margin-top:var(--s6)">Recent changes</h2>
+    <table><caption class="sr">Recent changes</caption><thead><tr><th scope="col">When</th><th scope="col">Item</th><th scope="col">Change</th><th scope="col" class="r">Saved since</th><th scope="col" class="r"><span class="sr">Undo</span></th></tr></thead><tbody id="su-changes">${changes}</tbody></table>
+    <h2 style="margin-top:var(--s6)">Last boot</h2>${ready}${boot}`;
+
+  const fl = d.flaggedNames, extra = d.extraMinutesPerDay;
+  $('#su-aside').innerHTML = `<h2 class="cap">If you turn off the flagged items</h2>
+    ${fl.length ? `<div class="row"><span>More battery per day</span><span class="v ${extra != null ? 'cr' : ''}">${extra != null ? '+' + fmtGain(extra).replace('~', '') : '–'}</span></div>
+    <div class="row"><span>Flagged items</span><span class="v" style="white-space:normal;text-align:right">${esc(fl.join(', '))}</span></div>
+    <p class="hint" style="margin-top:var(--s2)">An estimate: their energy per day (${fmtWh(d.flaggedPerDayMwh)}) divided by your average discharge${d.avgDischargeW != null ? ` of ${d.avgDischargeW.toFixed(1)} W` : ' (not known yet)'}.</p>`
+    : `<p class="muted" style="font-size:var(--t-sm)">Nothing flagged yet: no startup item has used a noticeable share of the battery.</p>
+    <p class="hint" style="margin-top:var(--s2)">An item is flagged after a day of data, when it starts with Windows, has used at least 0.5 Wh in 7 days and is among the heaviest third by energy.</p>`}
+    ${d.canChangeMachine ? '' : '<p class="hint" style="margin-top:var(--s2)">The service is running without administrator rights, so items for all users, scheduled tasks and services cannot be changed from here. Items for your account can.</p>'}`;
+}
+$('#v-startup').addEventListener('click', e => {
+  const off = e.target.closest('[data-su-id]');
+  if (off) {
+    const i = S.su.data.items.find(x => x.id === off.dataset.suId);
+    delete S.su.msg[i.id];
+    S.su.confirm = { id: i.id, name: i.name, enable: off.dataset.en === '1', perDay: i.perDayMwh };
+    renderStartup(); $('[data-su-yes]')?.focus(); return;
+  }
+  const un = e.target.closest('[data-su-undo]');
+  if (un) {
+    const ch = S.su.changes.find(x => x.id === +un.dataset.suUndo);
+    delete S.su.msg[ch.itemId];
+    S.su.confirm = { undo: true, changeId: ch.id, id: ch.itemId, name: ch.name, restore: ch.prev };
+    renderStartup(); $('[data-su-yes]')?.focus(); return;
+  }
+  if (e.target.closest('[data-su-no]')) { S.su.confirm = null; renderStartup(); return; }
+  if (e.target.closest('[data-su-yes]')) suDo();
+});
+async function suDo() {
+  const c = S.su.confirm; S.su.confirm = null;
+  try {
+    const r = await call('startup_set', c.undo ? { changeId: c.changeId } : { id: c.id, enabled: c.enable, name: c.name, perDayMwh: c.perDay ?? null });
+    S.su.msg[c.id] = { text: r.message, bad: !r.ok };
+    await loadStartup(false);
+  } catch (e) { S.su.msg[c.id] = { text: errText(e), bad: true }; renderStartup(); }
+  setTimeout(() => { delete S.su.msg[c.id]; if (S.view === 'startup' && !S.su.confirm) renderStartup(); }, 12000);
+}
+
+/* ---------- reports ---------- */
+S.re = { list: null, sel: null, summary: null, rules: null };
+async function loadReports(initial) {
+  if (initial) clearError('#re-error');
+  try {
+    const [l, r] = await Promise.all([call('reports_list'), call('rules_get').catch(() => null)]);
+    S.re.list = l; S.re.rules = r?.config ?? null;
+    if (!S.re.sel || !l.reports.some(x => x.path === S.re.sel)) { S.re.sel = l.reports[0]?.path ?? null; S.re.summary = l.latest ?? null; }
+    clearError('#re-error');
+    renderReports();
+  } catch (e) {
+    S.re.list = null; $('#re-body').innerHTML = '';
+    $('#re-aside').innerHTML = '<h2 class="cap">Past reports</h2><div class="hint">No data.</div>';
+    showError('#re-error', e, () => loadReports(true));
+  } finally { loaded.reports = true; }
+}
+function weekChart(days) {
+  const W = 520, H = 180, x0 = 12, bw = 56, gap = 18, base = 140, top = 24;
+  const mx = Math.max(0.1, ...days.map(d => d.wh));
+  let s = `<defs><pattern id="wh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-width="1" opacity=".35"/></pattern></defs><line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--rule)"/>`;
+  days.forEach((d, i) => {
+    const x = x0 + i * (bw + gap), hg = d.wh / mx * (base - top);
+    if (hg > 0.5) s += `<rect x="${x}" y="${base - hg}" width="${bw}" height="${hg}" fill="url(#wh)" stroke="var(--ink)" stroke-width="1"/>`;
+    s += `<text x="${x + bw / 2}" y="${base - hg - 6}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ink)">${d.wh.toFixed(1)}</text><text x="${x + bw / 2}" y="${base + 16}" text-anchor="middle" font-size="11" fill="var(--ink-3)">${esc(d.label)}</text>`;
+  });
+  return `<svg width="100%" height="180" viewBox="0 0 ${W} ${H}" role="img" aria-label="Energy drawn from the battery on each day of the week, in watt-hours">${s}</svg>`;
+}
+function renderReports() {
+  const l = S.re.list, w = S.re.summary, body = $('#re-body'), aside = $('#re-aside');
+  const time = S.re.rules?.dailySummaryTime;
+  $('#re-lbl').textContent = 'Written every Monday at 09:00.' + (time ? ` Daily summary at ${time}.` : '');
+  $('#re-open').disabled = !S.re.sel;
+  const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
+  if (!l.reports.length) {
+    body.innerHTML = `<div class="box later"><svg class="i"><use href="#i-info"/></svg><div><b>No weekly report yet</b><p>The first one is written on Monday at 09:00, for the week before, once the service has recorded battery use in it. If the service starts later in the week, it writes the last complete week then, as long as it has data for it.</p></div></div>`;
+    aside.innerHTML = '<h2 class="cap">Past reports</h2><div class="hint">None yet.</div>';
+    return;
+  }
+  if (!w) {
+    body.innerHTML = `<div class="box later"><svg class="i"><use href="#i-info"/></svg><div><b>No summary in this report</b><p>The report file has no summary figures. "Open full report" shows the file itself.</p></div></div>`;
+  } else {
+    const lines = w.lines.map(x => row(esc(x.name), Math.round(x.sharePct) + '%')).join('') || '<p class="hint">No energy was attributed this week.</p>';
+    body.innerHTML = `<article class="report" style="margin-top:var(--s5)">
+      <h1>Week of ${esc(w.label)}</h1><p class="muted">Statement summary · app shares are estimates</p>
+      <div class="grid2" style="margin-top:var(--s5)">
+        <div>
+          ${row('Drawn from battery', w.drawnWh.toFixed(1) + ' Wh')}
+          ${row('Average drain on battery', w.avgDrainPctPerHour != null ? w.avgDrainPctPerHour.toFixed(1) + '%/h' : '–')}
+          ${row('Lost while asleep', w.sleepCount ? `${Math.round(w.sleepLostPct)}% over ${w.sleepCount} sleep${w.sleepCount === 1 ? '' : 's'}` : 'no sleeps recorded')}
+          ${row('Unusual drain events', w.unusualCount, w.unusualCount > 0 ? 'db' : '')}
+          ${row('Health', w.healthPct != null ? Math.round(w.healthPct) + '%' + (w.healthChangePct != null ? ` (${signed(w.healthChangePct)})` : '') : 'no reading')}
+        </div>
+        <div><h2 class="cap">Top lines</h2>${lines}</div>
+      </div>
+      <h2 class="cap" style="margin-top:var(--s6)">Energy drawn per day, Wh</h2>${weekChart(w.days)}
+    </article>`;
+  }
+  aside.innerHTML = `<h2 class="cap">Past reports</h2>` + l.reports.map(r =>
+    `<div class="row"><button class="link" data-re-sel="${esc(r.path)}"${r.path === S.re.sel ? ' aria-current="true" style="font-weight:600;color:var(--ink)"' : ''}>${esc(r.label)}</button><button class="link" data-re-open="${esc(r.path)}">Open</button></div>`).join('')
+    + `<p class="hint" style="margin-top:var(--s2)">Files are in ${esc(l.dir)}.</p>`;
+}
+function reNote(text, bad) {
+  $('#re-msg').innerHTML = text ? `<p class="est" style="${bad ? 'color:var(--debit-ink);font-weight:600' : ''}"><svg class="i"><use href="#i-info"/></svg>${esc(text)}</p>` : '';
+}
+async function reOpen(path) {
+  try { const r = await call('open_report', { path }); reNote(r.message, !r.ok); }
+  catch (e) { reNote(errText(e), true); }
+}
+$('#re-open').onclick = () => S.re.sel && reOpen(S.re.sel);
+/* Statement header: export the period on screen (or the dragged span) as CSV. */
+function stNote(text, bad) {
+  $('#st-msg').innerHTML = text ? `<p class="est" style="${bad ? 'color:var(--debit-ink);font-weight:600' : ''}"><svg class="i"><use href="#i-info"/></svg>${esc(text)}</p>` : '';
+}
+function stSpan() { return S.sel ? [S.sel[0], S.sel[1]] : [S.dom[0], Math.min(S.end, Date.now())]; }
+function stMenu(open) {
+  $('#st-menu').hidden = !open; $('#st-exp').setAttribute('aria-expanded', open);
+  if (open) { const [a, b] = stSpan(); $('#st-exp-cap').textContent = `Export ${dayLabel(a)} ${hm(a)} – ${dayLabel(b)} ${hm(b)} as CSV`; stNote(''); }
+}
+$('#st-exp').onclick = () => stMenu($('#st-menu').hidden);
+$('#st-exp-x').onclick = () => stMenu(false);
+$('#st-menu').addEventListener('click', async e => {
+  const b = e.target.closest('[data-exp]');
+  if (!b) return;
+  b.disabled = true;
+  try {
+    const [from, to] = stSpan();
+    const r = await call('export_csv', { kind: b.dataset.exp, fromUtc: iso(from), toUtc: iso(to) });
+    stNote(r.message, !r.ok);
+    if (r.ok) stMenu(false);
+  } catch (err) { stNote(errText(err), true); }
+  b.disabled = false;
+});
+$('#re-exp').onclick = () => { const m = $('#re-menu'); m.hidden = !m.hidden; $('#re-exp').setAttribute('aria-expanded', !m.hidden); };
+$('#re-exp-x').onclick = () => { $('#re-menu').hidden = true; $('#re-exp').setAttribute('aria-expanded', 'false'); };
+$('#re-menu').addEventListener('click', async e => {
+  const b = e.target.closest('[data-exp]');
+  if (!b) return;
+  b.disabled = true;
+  try {
+    const r = await call('export_csv', { kind: b.dataset.exp, fromUtc: iso(Date.now() - 7 * 864e5), toUtc: iso(Date.now()) });
+    reNote(r.message, !r.ok);
+    if (r.ok) $('#re-menu').hidden = true;
+  } catch (err) { reNote(errText(err), true); }
+  b.disabled = false;
+});
+$('#re-aside').addEventListener('click', async e => {
+  const o = e.target.closest('[data-re-open]');
+  if (o) { reOpen(o.dataset.reOpen); return; }
+  const s = e.target.closest('[data-re-sel]');
+  if (!s) return;
+  const path = s.dataset.reSel;
+  S.re.sel = path;
+  if (path === S.re.list.reports[0]?.path) S.re.summary = S.re.list.latest ?? null;
+  else try { const r = await call('report_get', { path }); S.re.summary = r.ok ? r.summary : null; if (!r.ok) reNote(r.message, true); }
+  catch (err) { S.re.summary = null; reNote(errText(err), true); }
+  renderReports();
+});
+
+/* ---------- theme ---------- */
+$('#theme').onclick = () => {
+  const d = document.documentElement, dark = d.dataset.theme ? d.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  d.dataset.theme = dark ? 'light' : 'dark';
+  drawBal(); if (S.slData) renderSleep();
+};
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { delete document.documentElement.dataset.theme; drawBal(); if (S.slData) renderSleep(); });
+
+/* ---------- boot ---------- */
+addEventListener('keydown', e => { if (e.key === 'Escape' && S.confirm) { S.confirm = null; rerender(); } });
+window.bm = { show, call, ready: v => !!loaded[v] && (v !== 'statement' || !!loaded.live) && (fontsReady || !document.fonts) };
+(async function boot() {
+  const h = location.hash.slice(1);
+  if (h && $('#v-' + h)) show(h);
+  loadProt();
+  refreshLive().finally(() => { loaded.live = true; if (S.view === 'statement') drawBal(); });
+  if (S.view === 'statement') loadStatement(true);
+  setInterval(refreshLive, 10000);
+  const navTick = () => call('health').then(h => { S.he = h; navHealth(); }).catch(() => {});
+  navTick(); setInterval(navTick, 600000);
+  setInterval(() => { if (S.view === 'statement' && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
+  setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
+  setInterval(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
+})();

@@ -1,0 +1,258 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using BatteryMonitor.Shared;
+using Microsoft.Extensions.Hosting.WindowsServices;
+
+namespace BatteryMonitor.Service;
+
+/// <summary>Serves the JSON-line pipe API with a small bounded number of concurrent clients.</summary>
+public sealed class PipeServer : BackgroundService
+{
+    public const int Workers = 4;
+
+    private readonly LiveState _state;
+    private readonly Db _db;
+    private readonly ILogger<PipeServer> _log;
+    private readonly string _pipeName;
+    private readonly RulesStore? _rules;
+    private readonly BatterySaver? _saver;
+    private readonly StartupService? _startup;
+    private readonly WeeklyReportService? _reports;
+    private readonly Func<BatterySample> _readBattery;
+
+    public PipeServer(LiveState state, Db db, IConfiguration config, ILogger<PipeServer> log,
+        RulesStore? rules = null, BatterySaver? saver = null, StartupService? startup = null, WeeklyReportService? reports = null,
+        Func<BatterySample>? readBattery = null)
+    {
+        _readBattery = readBattery ?? BatteryReader.Read;
+        _state = state;
+        _db = db;
+        _log = log;
+        _rules = rules;
+        _saver = saver;
+        _startup = startup;
+        _reports = reports;
+        _pipeName = config["PipeName"] is { Length: > 0 } n ? n : PipeProtocol.PipeName;
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _log.LogInformation("Pipe server listening on {Pipe}", _pipeName);
+        var tasks = Enumerable.Range(0, Workers).Select(_ => Task.Run(() => WorkerAsync(stoppingToken), stoppingToken));
+        return Task.WhenAll(tasks);
+    }
+
+    private async Task WorkerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = CreatePipe();
+                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                await ServeAsync(pipe, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Pipe client failed");
+                try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+            }
+        }
+    }
+
+    private NamedPipeServerStream CreatePipe()
+    {
+        if (WindowsServiceHelpers.IsWindowsService())
+        {
+            // The service runs as LocalSystem; let any signed-in user's tray talk to it.
+            var security = new PipeSecurity();
+            // No remote clients: explicit deny for the Network SID beats the allow below.
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+                PipeAccessRights.FullControl, AccessControlType.Deny));
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                PipeAccessRights.FullControl, AccessControlType.Allow));
+            return NamedPipeServerStreamAcl.Create(_pipeName, PipeDirection.InOut, Workers,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+        }
+        return new NamedPipeServerStream(_pipeName, PipeDirection.InOut, Workers,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+    }
+
+    private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+        var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
+        // Impersonation only works after the first read, so the caller is identified here.
+        var response = Handle(line, CallerGather.Of(pipe));
+        await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), timeout.Token).ConfigureAwait(false);
+        await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+        try { pipe.WaitForPipeDrain(); } catch (IOException) { }
+    }
+
+    /// <summary>Owner SID of a process; replaceable in tests.</summary>
+    internal Func<int, string?> OwnerOf { get; set; } = CallerGather.OwnerSid;
+
+    /// <summary>Name of a running process, null when it has ended; replaceable in tests.</summary>
+    internal Func<int, string?> NameOfPid { get; set; } = ProcessControl.NameOf;
+
+    /// <summary>Handles a request from a fully trusted in-process caller (tests).</summary>
+    public string Handle(string? line) => Handle(line, CallerInfo.Internal);
+
+    /// <summary>Turns one request line into one response line. Never throws.</summary>
+    public string Handle(string? line, CallerInfo caller)
+    {
+        try
+        {
+            var req = string.IsNullOrWhiteSpace(line) ? null : JsonSerializer.Deserialize<PipeRequest>(line, PipeProtocol.Json);
+            if (req is null) return Ser(new ActionResultDto(false, "Empty or invalid request."));
+
+            var op = req.Op?.ToLowerInvariant();
+            string? owner = null;
+            if (op is not null && PipeAuthorization.ProcessOps.Contains(op) && req.Pid is int target)
+            {
+                // The protected list applies to everyone, so it is answered before the ownership check.
+                var name = NameOfPid(target);
+                if (ProcessControl.ProtectedReason(target, name) is { } why)
+                    return Ser(new ActionResultDto(false, why));
+                // A process that has already exited has no owner to read; say so instead of "not yours".
+                if (name is null)
+                    return Ser(new ActionResultDto(false, $"PID {target} has already ended."));
+                owner = caller.IsElevatedAdmin ? null : OwnerOf(target);
+            }
+            var (allowed, error) = PipeAuthorization.Decide(op, caller, owner);
+            if (!allowed)
+            {
+                _log.LogWarning("Pipe op {Op} denied for {Sid}: {Error}", op, caller.Sid, error);
+                return op == "rules_set" && _rules is not null
+                    ? Ser(new RulesSetDto(false, new List<RulesError> { new("", error!) }, _rules.Get()))
+                    : Ser(new ActionResultDto(false, error!));
+            }
+
+            switch (op)
+            {
+                case "status": return Ser(_state.Status());
+                case "top": return Ser(_state.Top(req.N ?? 5));
+                case "kill": return WithPid(req, ProcessControl.Kill);
+                case "suspend": return WithPid(req, ProcessControl.Suspend);
+                case "resume": return WithPid(req, ProcessControl.Resume);
+                case "battery_series": return Ser(BatterySeries(req));
+                case "statement": return Ser(_db.Statement(From(req), To(req), DisplayNames.Resolve));
+                case "processes_now": return Ser(_state.ProcessesNow());
+                case "sleep_sessions": return Ser(_db.SleepSessions(From(req), To(req)));
+                case "alerts": return Ser(_db.AlertsSince(req.SinceUtc ?? DateTime.UtcNow.AddHours(-1)));
+                case "rules_get": return RulesGet();
+                case "rules_set": return RulesSet(req);
+                case "health": return Ser(HealthSummary.Build(_db.HealthRows(), _db.GetMeta(HealthSummary.MetaKey), _db.GetMeta(HealthSummary.ErrorKey)));
+                case "charging": return Ser(Charging(req));
+                case "screen_state": return ScreenState(req);
+                case "screen_split": return Ser(_db.ScreenSplit(From(req), To(req)));
+                case "startup_list": return _startup is null ? Unavailable() : Ser(_startup.List(req.UserItems));
+                case "startup_set": return _startup is null ? Unavailable() : Ser(_startup.Set(req));
+                case "startup_record": return _startup is null ? Unavailable() : Ser(_startup.Record(req));
+                case "startup_changes": return _startup is null ? Unavailable() : Ser(_startup.Changes());
+                case "reports_list": return _reports is null ? Unavailable() : Ser(_reports.ListWithLatest());
+                case "report_get": return _reports is null ? Unavailable() : Ser(_reports.Get(req.Path));
+                case "export_battery": return Ser(ExportBattery(req));
+                case "export_apps": return Ser(ExportApps(req));
+                default: return Ser(new ActionResultDto(false, $"Unknown op {req.Op}."));
+            }
+        }
+        catch (Exception ex)
+        {
+            return Ser(new ActionResultDto(false, $"Request failed: {ex.Message}"));
+        }
+    }
+
+    private static string Unavailable() => Ser(new ActionResultDto(false, "Not available."));
+
+    private static string LocalText(DateTime utc) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), TimeZoneInfo.Local)
+            .ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+    private ExportDto ExportBattery(PipeRequest req)
+    {
+        var rows = _db.ExportBattery(From7(req), To(req)).Select(r => new object?[]
+        {
+            r.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), LocalText(r.Utc), r.Percent, r.OnAc ? 1 : 0,
+            r.RateMw, r.RemainingMwh, r.FullMwh,
+        }).ToList();
+        return new ExportDto(["utc", "local_time", "percent", "on_ac", "rate_mw", "remaining_mwh", "full_mwh"], rows);
+    }
+
+    private ExportDto ExportApps(PipeRequest req)
+    {
+        var rows = _db.ExportApps(Db.FloorHour(From7(req)), To(req)).Select(a => new object?[]
+        {
+            LocalText(a.HourUtc), a.App, Math.Round(a.EnergyMwh, 3), "estimate",
+        }).ToList();
+        return new ExportDto(["hour_local", "app", "energy_mwh", "estimate"], rows);
+    }
+
+    /// <summary>Exports default to the last 7 days.</summary>
+    private static DateTime From7(PipeRequest req) => req.FromUtc ?? To(req).AddDays(-7);
+
+    private ChargingDto Charging(PipeRequest req)
+    {
+        int days = req.Days is int d && d > 7 ? 30 : 7;
+        var now = DateTime.UtcNow;
+        var from = now.AddDays(-days);
+        return ChargingAnalyzer.Analyze(_db.ChargeRows(from, now.AddMinutes(1)), _db.Hours(Db.FloorHour(from)), now, days);
+    }
+
+    private string ScreenState(PipeRequest req)
+    {
+        if (req.ScreenOn is not bool on) return Ser(new ActionResultDto(false, "Missing screenOn."));
+        // Read the battery now: the live state holds the last 30 s sample, which is stale around sleep and wake.
+        int pct;
+        try { pct = _readBattery().Percent; } catch { pct = -1; }
+        if (pct < 0) pct = _state.Battery?.Percent ?? 0;
+        bool stored = _db.RecordScreen(DateTime.UtcNow, on, pct);
+        return Ser(new ActionResultDto(true, stored ? (on ? "Screen on recorded." : "Screen off recorded.") : "No change."));
+    }
+
+    private string RulesGet()
+    {
+        if (_rules is null) return Ser(new ActionResultDto(false, "Rules are not available."));
+        var saver = _saver?.State() ?? new SaverStateDto(false, new List<SuspendedDto>(), false);
+        return Ser(new RulesGetDto(_rules.Get(), saver, ProcessControl.BuiltInProtected.ToList()));
+    }
+
+    private string RulesSet(PipeRequest req)
+    {
+        if (_rules is null) return Ser(new ActionResultDto(false, "Rules are not available."));
+        if (req.Rules is null) return Ser(new RulesSetDto(false, new List<RulesError> { new("", "No rules were sent.") }, _rules.Get()));
+        var (ok, errors, config) = _rules.Set(req.Rules);
+        if (ok) _log.LogInformation("Rules updated over the pipe");
+        return Ser(new RulesSetDto(ok, errors, config));
+    }
+
+    private static DateTime To(PipeRequest req) => req.ToUtc ?? DateTime.UtcNow;
+    private static DateTime From(PipeRequest req) => req.FromUtc ?? To(req).AddDays(-1);
+
+    private BatterySeriesDto BatterySeries(PipeRequest req)
+    {
+        var pts = _db.BatterySeries(From(req), To(req), req.MaxPoints ?? 600);
+        return new BatterySeriesDto(pts
+            .Select(p => new object?[] { p.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), p.Percent, p.RateMw, p.OnAc })
+            .ToList());
+    }
+
+    private static string WithPid(PipeRequest req, Func<int, ActionResultDto> action) =>
+        Ser(req.Pid is int pid ? action(pid) : new ActionResultDto(false, "Missing pid."));
+
+    private static string Ser<T>(T value) => JsonSerializer.Serialize(value, PipeProtocol.Json);
+}
