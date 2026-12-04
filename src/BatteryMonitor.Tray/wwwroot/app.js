@@ -77,7 +77,7 @@ function show(v) {
   $$('.nav button').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   window.scrollTo(0, 0);
   if (v === 'statement') { drawBal(); if (!loaded.statement && !S.loadingStmt) loadStatement(true); }
-  if (v === 'apps') { loadProcs(!S.procs); }
+  if (v === 'apps') { loadProcs(!S.procs); sysTick(); }
   if (v === 'sleep') { loadSleep(!S.slData); }
   if (v === 'rules') { loadRules(!S.ru); }
   if (v === 'health') { loadHealth(!S.he); }
@@ -413,12 +413,16 @@ function renderStmt() {
   if (!st) return;
   const flagged = new Set(S.alerts.map(a => a.name.toLowerCase()));
   const lines = [];
-  for (const a of st.apps.slice(0, OTHER_AFTER))
+  // On AC the whole span: no battery energy to split, but the apps still ran. Rank them by CPU time instead.
+  const cpuMode = !(st.drainedMwh + st.sleptMwh > 0) && st.apps.some(a => a.cpuSeconds > 0);
+  const apps = cpuMode ? [...st.apps].filter(a => a.cpuSeconds > 0).sort((a, b) => b.cpuSeconds - a.cpuSeconds) : st.apps;
+  for (const a of apps.slice(0, OTHER_AFTER))
     lines.push({ id: a.key, name: a.name, exe: a.key, v: a.energyMwh, run: a.runtimeSeconds, cpu: a.cpuSeconds, kids: a.children, kind: 'app',
       meta: a.children.length > 1 ? a.children.length + ' processes' : '' });
-  const rest = st.apps.slice(OTHER_AFTER);
+  const rest = apps.slice(OTHER_AFTER);
   if (rest.length) lines.push({ id: '_others', name: `${rest.length} other apps`, v: rest.reduce((p, a) => p + a.energyMwh, 0), kind: 'others',
-    kids: rest.map(a => ({ name: a.name, v: a.energyMwh })), cpu: rest.reduce((p, a) => p + a.cpuSeconds, 0) });
+    kids: rest.map(a => ({ name: a.name, v: a.energyMwh, cpu: a.cpuSeconds })), cpu: rest.reduce((p, a) => p + a.cpuSeconds, 0) });
+  if (cpuMode) { renderStmtCpu(lines, st, flagged); return; }
   lines.push({ id: '_base', name: 'Screen & system', meta: 'fixed 30% estimate', v: st.baselineMwh, kind: 'base' });
   if (Math.abs(st.unattributedMwh) >= 50) lines.push({ id: '_unat', name: 'Not attributed', meta: 'no process used CPU', v: st.unattributedMwh, kind: 'unat' });
   if (st.sleptMwh > 0) lines.push({ id: '_sleep', name: 'Asleep', meta: 'hardware and wakes', v: st.sleptMwh, kind: 'sleep' });
@@ -455,20 +459,14 @@ function renderStmt() {
   for (const l of lines) {
     const isApp = l.kind === 'app', open = S.open.has(l.id) && l.kids;
     // ended: the live process list is fresh and has no process of this app (so no Stuck flag and no buttons)
-    const ended = isApp && !!S.procs && Date.now() - (S.procsAt || 0) < 90000 && !S.procs.some(p => p.name.toLowerCase() === l.exe);
+    const { ended, running } = liveOf(l);
     const flag = isApp && !ended && flagged.has(l.exe);
     const name = l.kids
       ? `<button class="tog" aria-expanded="${!!open}" data-t="${esc(l.id)}" data-s="stmt"><svg class="i"><use href="#i-chev"/></svg>${esc(l.name)}</button>`
       : `<span class="tog" style="padding-left:22px">${esc(l.name)}</span>`;
-    const tag = flag ? '<span class="tag elev">Stuck</span>' : l.meta ? `<span class="meta">${esc(l.meta)}</span>` : '';
+    const tag = (flag ? '<span class="tag elev">Stuck</span>' : l.meta ? `<span class="meta">${esc(l.meta)}</span>` : '') + runTag(running);
     const exe = isApp && l.name.toLowerCase() !== l.exe ? `<span class="meta">${esc(l.exe)}</span>` : '';
-    let acts = '';
-    if (isApp && !isProt(l.exe)) {
-      const d = S.done[l.id];
-      if (d) acts = `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>`;
-      else if (ended) acts = `<span class="noact" title="None of its processes is running now. The row shows the energy it used in this period.">Ended</span>`;
-      else acts = `<div class="acts"><button class="btn" data-act="${S.suspended.has(l.id) ? 'resume' : 'suspend'}" data-key="${esc(l.id)}" data-name="${esc(l.name)}">${S.suspended.has(l.id) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-key="${esc(l.id)}" data-name="${esc(l.name)}">Kill</button></div>`;
-    }
+    const acts = stmtActs(l, ended);
     h += `<tr class="${flag ? 'flag' : ''}"><td class="name"><div class="lead">${name}${exe}${tag}</div></td>${ldCell(l.run ? fmtDur(l.run) : '–')}<td class="r">${l.cpu ? fmtDur(l.cpu) : '–'}</td><td class="r">${l.v < 0 ? '−' : ''}${fmtWh(l.v)}</td><td class="r"><span class="shbar" style="width:${Math.max(2, Math.max(0, l.v) / max * 60)}px"></span>${l.sh}%</td>${ptsCell(l.v)}<td class="r">${acts}</td></tr>`;
     if (S.confirm?.scope === 'stmt' && S.confirm.key === l.id) h += confirmRow(7);
     // A process list fetched in the last minute tells which listed PIDs have ended since (only then: an old list would
@@ -483,6 +481,53 @@ function renderStmt() {
   if (rdiff) h += `<tr class="sub"><td class="name">Rounding</td><td></td><td></td><td class="r">${rdiff > 0 ? '+' : '−'}${Math.abs(rdiff).toFixed(1)} Wh</td><td></td><td></td><td></td></tr>`;
   if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
   h += `<tr class="tot"><td>Total drawn from battery (measured)</td><td></td><td></td><td class="r">${totR.toFixed(1)} Wh</td><td class="r">100%</td><td class="r">${totPts == null ? '–' : '−' + totPts.toFixed(totPts >= 10 ? 0 : 1) + '%'}</td><td></td></tr>`;
+  tb.innerHTML = h;
+}
+
+/* Whether a statement app still runs, from a live process list under 90 s old (else unknown: neither flag). */
+function liveOf(l) {
+  if (l.kind !== 'app' || !S.procs || Date.now() - (S.procsAt || 0) >= 90000) return { ended: false, running: 0 };
+  const n = S.procs.filter(p => p.name.toLowerCase() === l.exe).length;
+  return { ended: n === 0, running: n };
+}
+const runTag = n => n ? `<span class="run" title="${n === 1 ? 'Its process is' : n + ' of its processes are'} running now (live process list).">Running now</span>` : '';
+function stmtActs(l, ended) {
+  if (l.kind !== 'app' || isProt(l.exe)) return '';
+  const d = S.done[l.id];
+  if (d) return `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>`;
+  if (ended) return `<span class="noact" title="None of its processes is running now. The row shows what it used in this period.">Ended</span>`;
+  return `<div class="acts"><button class="btn" data-act="${S.suspended.has(l.id) ? 'resume' : 'suspend'}" data-key="${esc(l.id)}" data-name="${esc(l.name)}">${S.suspended.has(l.id) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-key="${esc(l.id)}" data-name="${esc(l.name)}">Kill</button></div>`;
+}
+/* The span was on AC throughout: the charger powered the laptop, so no energy can be measured per app. Rows are ranked
+   by CPU time, Share is the share of CPU time, and Energy and Battery say why they are empty. */
+function renderStmtCpu(lines, st, flagged) {
+  const tb = $('#stmt-body');
+  const total = lines.reduce((p, l) => p + (l.cpu || 0), 0);
+  for (const l of lines) { l.ex = total > 0 ? l.cpu / total * 100 : 0; l.sh = Math.floor(l.ex); }
+  { const left = 100 - lines.reduce((p, l) => p + l.sh, 0); [...lines].sort((a, b) => (b.ex - b.sh) - (a.ex - a.sh)).slice(0, Math.max(0, left)).forEach(l => l.sh++); }
+  const max = Math.max(...lines.map(l => l.cpu || 0), 1);
+  const ac = '<td class="r"><span class="noact" title="On AC the charger powers the laptop. Windows reports only what goes into the battery, not what the laptop draws, so there is no measured energy to split.">on AC</span></td>';
+  let h = `<tr class="cpunote"><td colspan="7">On AC for this whole span, so energy can't be measured per app. These apps ran while it charged, ranked by CPU time; Share is their share of CPU time.</td></tr>`;
+  for (const l of lines) {
+    const isApp = l.kind === 'app', open = S.open.has(l.id) && l.kids;
+    const { ended, running } = liveOf(l);
+    const flag = isApp && !ended && flagged.has(l.exe);
+    const name = l.kids
+      ? `<button class="tog" aria-expanded="${!!open}" data-t="${esc(l.id)}" data-s="stmt"><svg class="i"><use href="#i-chev"/></svg>${esc(l.name)}</button>`
+      : `<span class="tog" style="padding-left:22px">${esc(l.name)}</span>`;
+    const tag = (flag ? '<span class="tag elev">Stuck</span>' : l.meta ? `<span class="meta">${esc(l.meta)}</span>` : '') + runTag(running);
+    const exe = isApp && l.name.toLowerCase() !== l.exe ? `<span class="meta">${esc(l.exe)}</span>` : '';
+    h += `<tr class="${flag ? 'flag' : ''}"><td class="name"><div class="lead">${name}${exe}${tag}</div></td>${ldCell(l.run ? fmtDur(l.run) : '–')}<td class="r">${l.cpu ? fmtDur(l.cpu) : '–'}</td>${ac}<td class="r"><span class="shbar" style="width:${Math.max(2, (l.cpu || 0) / max * 60)}px"></span>${l.sh}%</td><td class="r">–</td><td class="r">${stmtActs(l, ended)}</td></tr>`;
+    if (S.confirm?.scope === 'stmt' && S.confirm.key === l.id) h += confirmRow(7);
+    const live = S.procs && Date.now() - (S.procsAt || 0) < 60000 ? new Set(S.procs.map(p => p.pid)) : null;
+    if (open) for (let k of [...l.kids].sort((a, b) => (b.cpuSeconds ?? b.cpu ?? 0) - (a.cpuSeconds ?? a.cpu ?? 0))) {
+      if (l.kind === 'others') { h += `<tr class="sub"><td class="name"><div class="lead">${esc(k.name)}</div></td><td></td><td class="r">${k.cpu ? fmtDur(k.cpu) : '–'}</td><td></td><td class="r">${total > 0 ? Math.round(k.cpu / total * 100) : 0}%</td><td></td><td></td></tr>`; continue; }
+      if (live && !live.has(k.pid)) k = { ...k, serviceNames: k.serviceNames ? k.serviceNames + ' · ended' : 'ended' };
+      h += `<tr class="sub"><td class="name"><div class="lead">${esc(k.name)} ${k.pid}${k.serviceNames ? `<span class="meta">${esc(k.serviceNames)}</span>` : ''}</div></td>${ldCell(fmtDur(k.runtimeSeconds))}<td class="r">${k.cpuSeconds ? fmtDur(k.cpuSeconds) : '–'}</td><td></td><td class="r">${total > 0 ? Math.round(k.cpuSeconds / total * 100) : 0}%</td><td></td><td></td></tr>`;
+    }
+  }
+  if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
+  h += `<tr class="tot"><td>Total CPU time</td><td></td><td class="r">${fmtDur(total)}</td><td class="r">0.0 Wh</td><td class="r">100%</td><td class="r">–</td><td></td></tr>`;
   tb.innerHTML = h;
 }
 
@@ -565,7 +610,7 @@ async function loadProcs(initial) {
   if (initial) { $('#ap-body').innerHTML = skelRows(8, 7); clearError('#ap-error'); }
   try {
     const r = await call('processes_now');
-    S.procs = r.processes; S.procsAt = Date.now();
+    S.procs = r.processes; S.procsAt = Date.now(); S.procsUpd = Date.parse(r.updatedUtc) || Date.now();
     $('#n-apps').textContent = S.procs.length;
     clearError('#ap-error');
     renderApps();
@@ -648,6 +693,8 @@ function renderApps() {
   }
   $('#ap-body').innerHTML = h;
   $('#ap-empty').hidden = gs.length > 0;
+  const at = S.procsUpd ? new Date(S.procsUpd).toLocaleTimeString('en-GB') : '';
+  $('#ap-live').innerHTML = `<span class="dot pulse"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? ' · on AC, so Power now is not measured per process' : ''}`;
   renderSel(gs.find(g => g.key === S.apSel));
 }
 function renderSel(g) {
@@ -674,6 +721,63 @@ $('#ap-body').addEventListener('click', e => {
 $('#ap-q').oninput = renderApps;
 $$('#ap-chips .chip').forEach(c => c.onclick = () => { S.apF = c.dataset.f; renderApps(); });
 $('#ap-clear').onclick = () => { $('#ap-q').value = ''; S.apF = 'all'; renderApps(); };
+
+/* ---------- live system (Processes view) ---------- */
+// Readings come from the tray itself (performance counters in the signed-in session), every 2 s while the view is open.
+const SYS_N = 60;
+S.sys = { h: { cpu: [], mem: [], gpu: [], disk: [], net: [] }, last: null, busy: false };
+const fmtRate = b => b == null ? '–' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s' : b >= 1024 ? Math.round(b / 1024) + ' KB/s' : Math.round(b) + ' B/s';
+function spark(arr, max) {
+  const W = 100, H = 22, n = arr.length;
+  if (n < 2) return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"></svg>`;
+  const m = max ?? Math.max(...arr, 1);
+  const pts = arr.map((v, i) => `${((SYS_N - n + i) / (SYS_N - 1) * W).toFixed(1)},${(H - 1 - Math.min(1, (v ?? 0) / m) * (H - 2)).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function renderSys() {
+  const d = S.sys.last, h = S.sys.h;
+  if (!d) return;
+  const pct = v => v == null ? '–' : Math.round(v) + '%';
+  const st = S.status;
+  const bat = !st ? '–' : st.onAc ? (st.rateMw > 0 ? `charging +${fmtW(st.rateMw)}` : 'on AC') : st.rateMw ? `drawing ${fmtW(st.rateMw)}` : 'on battery';
+  const up = d.uptimeSeconds, upTxt = up >= 86400 ? `${Math.floor(up / 86400)} d ${Math.floor(up % 86400 / 3600)} h` : fmtDur(up);
+  const metric = (k, v, sub, arr, max) => `<div class="sysm"><div class="row"><span>${k}</span><span class="v">${v}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}${spark(arr, max)}</div>`;
+  $('#sys-body').innerHTML =
+    metric('CPU', pct(d.cpuPercent), d.cpuGhz != null ? `${d.cpuGhz.toFixed(2)} GHz (base ${d.cpuBaseGhz.toFixed(2)}) · ${d.cores} cores, ${d.threads} threads` : `${d.cores} cores, ${d.threads} threads`, h.cpu, 100) +
+    metric('Memory', d.memTotalBytes ? `${fmtMem(d.memUsedBytes)} of ${fmtMem(d.memTotalBytes)}` : '–', d.memTotalBytes ? `${Math.round(d.memUsedBytes / d.memTotalBytes * 100)}% in use${d.commitLimitBytes ? ` · committed ${fmtMem(d.commitUsedBytes)} of ${fmtMem(d.commitLimitBytes)}` : ''}` : '', h.mem, 100) +
+    metric('GPU', pct(d.gpuPercent), 'busiest engine type, as Task Manager shows it', h.gpu, 100) +
+    metric('Disk', pct(d.diskActivePercent), `read ${fmtRate(d.diskReadBps)} · write ${fmtRate(d.diskWriteBps)}`, h.disk, 100) +
+    metric('Network', `↓ ${fmtRate(d.netDownBps)}`, `up ${fmtRate(d.netUpBps)}`, h.net) +
+    `<div class="row"><span>Temperature</span><span class="v" title="${esc(d.tempNote || '')}">${d.tempC != null ? d.tempC.toFixed(0) + ' °C' : 'not reported'}</span></div>` +
+    (d.tempC == null && d.tempNote ? `<div class="hint">${esc(d.tempNote)}</div>` : '') +
+    `<div class="row"><span>Battery</span><span class="v">${st ? st.percent + '% · ' : ''}${bat}</span></div>` +
+    `<div class="row"><span>Up since boot</span><span class="v">${upTxt}</span></div>`;
+}
+async function sysTick() {
+  if (S.view !== 'apps' || document.hidden || S.sys.busy) return;
+  S.sys.busy = true;
+  try {
+    const d = await call('system_now');
+    const h = S.sys.h, push = (k, v) => { h[k].push(v ?? 0); if (h[k].length > SYS_N) h[k].shift(); };
+    if (d.cpuPercent != null) { // the first reading has no rates yet
+      push('cpu', d.cpuPercent); push('gpu', d.gpuPercent);
+      push('mem', d.memTotalBytes ? d.memUsedBytes / d.memTotalBytes * 100 : 0);
+      push('disk', d.diskActivePercent); push('net', (d.netDownBps ?? 0) + (d.netUpBps ?? 0));
+    }
+    S.sys.last = d;
+    renderSys();
+  } catch (e) {
+    $('#sys-body').innerHTML = `<div class="hint">${esc(errText(e))}</div>`;
+  } finally { S.sys.busy = false; }
+}
+$('#sys-box').addEventListener('click', async e => {
+  const b = e.target.closest('[data-tool]');
+  if (!b) return;
+  try {
+    const r = await call('open_tool', { tool: b.dataset.tool });
+    $('#sys-msg').textContent = r.ok ? '' : r.message;
+  } catch (err) { $('#sys-msg').textContent = errText(err); }
+});
 
 /* ---------- sleep ---------- */
 const FLAG_LOSS = 3; // percent lost in one night that is marked in rust
@@ -1343,7 +1447,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { 
 
 /* ---------- boot ---------- */
 addEventListener('keydown', e => { if (e.key === 'Escape' && S.confirm) { S.confirm = null; rerender(); } });
-window.bm = { show, call, ready: v => !!loaded[v] && (v !== 'statement' || !!loaded.live) && (fontsReady || !document.fonts) };
+window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, ready: v => !!loaded[v] && (v !== 'statement' || !!loaded.live) && (fontsReady || !document.fonts) };
 (async function boot() {
   const h = location.hash.slice(1);
   if (h && $('#v-' + h)) show(h);
@@ -1355,5 +1459,7 @@ window.bm = { show, call, ready: v => !!loaded[v] && (v !== 'statement' || !!loa
   navTick(); setInterval(navTick, 600000);
   setInterval(() => { if (S.view === 'statement' && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
   setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
+  setInterval(sysTick, 2000);
+  if (S.view === 'apps') sysTick();
   setInterval(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
 })();

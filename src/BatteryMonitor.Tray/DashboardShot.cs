@@ -69,6 +69,9 @@ internal static class DashboardShot
                 if (!ready) await Task.Delay(250);
             }
             if (!ready) Console.Error.WriteLine($"View {v} was not ready after 30 s; capturing anyway.");
+            // --eval JS: run a script after the view is ready (for example bm.select to itemise a span), then let it load.
+            if (ArgValue(args, "--eval") is { Length: > 0 } js) { await core.ExecuteScriptAsync(js); await Task.Delay(2500); }
+            if (int.TryParse(ArgValue(args, "--wait"), out var ws) && ws is > 0 and <= 120) await Task.Delay(ws * 1000);
             if (int.TryParse(ArgValue(args, "--scroll"), out var sy) && sy > 0) await core.ExecuteScriptAsync($"window.scrollTo(0,{sy})");
             await Task.Delay(600); // let layout and fonts settle
             if (full)

@@ -17,6 +17,7 @@ internal sealed class DashboardForm : Form
 
     private readonly PipeClient _client;
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
+    private readonly SystemStats _sys = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public WebView2 Web => _web;
@@ -184,6 +185,17 @@ internal sealed class DashboardForm : Form
                 var (ok, msg) = ReportOpener.Open(Str(args, "path"));
                 return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(ok, msg), PipeProtocol.Json));
             }
+            case "system_now":
+            {
+                // Counters keep their previous reading, so reads are serialized.
+                var now = await Task.Run(() => { lock (_sys) return _sys.Read(); });
+                return Wrap(id, JsonSerializer.Serialize(now, PipeProtocol.Json));
+            }
+            case "open_tool":
+            {
+                var (ok, msg) = SystemStats.OpenTool(Str(args, "tool"));
+                return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(ok, msg), PipeProtocol.Json));
+            }
             case "export_csv":
                 return Wrap(id, await ExportCsvAsync(args));
             case "kill":
@@ -281,7 +293,7 @@ internal sealed class DashboardForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _web.Dispose();
+        if (disposing) { _web.Dispose(); lock (_sys) _sys.Dispose(); }
         base.Dispose(disposing);
     }
 }

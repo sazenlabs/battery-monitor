@@ -309,3 +309,18 @@ td.name .lead > .tog{margin-left:-22px}
 /* Tags legend: a fixed tag column (fits BACKGROUND) and descriptions sharing one left edge; wrapped text keeps its tag on the first line. */
 .taglegend .row{display:grid;grid-template-columns:128px 1fr;gap:var(--s3);align-items:baseline;justify-content:initial}
 .taglegend .row>span:first-child{white-space:nowrap}
+
+/* Running now (Statement), live line (Processes), live system box */
+.run{display:inline-flex;align-items:center;gap:5px;font-size:var(--t-xs);color:var(--credit);font-weight:600;white-space:nowrap;cursor:help}
+.run::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--credit);animation:pulse 2s ease-in-out infinite}
+.dot.pulse{display:inline-block;margin-right:6px;vertical-align:1px;animation:pulse 2s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+#ap-live{color:var(--ink-3);font-size:var(--t-xs);margin-top:2px}
+tr.cpunote td{font-size:var(--t-xs);color:var(--ink-2);background:var(--credit-wash);padding:8px 10px;border-bottom:1px solid var(--rule)}
+.sysm{padding-bottom:4px;border-bottom:1px dotted var(--leader)}
+.sysm .row{border-bottom:0;padding-bottom:2px}
+.sysm .hint{font-variant-numeric:tabular-nums}
+.spark{display:block;width:100%;height:22px;margin-top:4px;color:var(--credit);border-bottom:1px solid var(--hair)}
+#sys-body .row .v{font-variant-numeric:tabular-nums}
+.sys-acts{display:flex;gap:var(--s2);flex-wrap:wrap;margin-top:var(--s3)}
+#sys-msg:empty{display:none}

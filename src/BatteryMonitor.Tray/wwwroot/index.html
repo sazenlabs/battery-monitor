@@ -113,7 +113,7 @@
 <!-- ============ PROCESSES ============ -->
 <section class="view" id="v-apps" aria-labelledby="ap-h">
   <div>
-    <div class="period"><div><h1 id="ap-h">Apps &amp; processes</h1><p class="lbl">Every process the service can see, including hidden, elevated and Windows services. Now, from the latest sample.</p></div></div>
+    <div class="period"><div><h1 id="ap-h">Apps &amp; processes</h1><p class="lbl">Every process the service can see, including hidden, elevated and Windows services. All of them are running now.</p><p class="lbl" id="ap-live"></p></div></div>
     <div class="toolbar">
       <input class="search" id="ap-q" type="search" placeholder="Filter by name, PID or service" aria-label="Filter processes">
       <div role="group" aria-label="Process type" style="display:flex;gap:6px;flex-wrap:wrap" id="ap-chips">
@@ -130,6 +130,11 @@
     <p class="est"><svg class="i"><use href="#i-info"/></svg>Power per process is an estimate from CPU use in the last sample. The service reads every process; whether a process has a window is read from your signed-in session. While on AC, energy is not attributed and power shows as a dash.</p>
   </div>
   <aside>
+    <div class="box" id="sys-box" aria-labelledby="sys-h"><h2 class="cap" id="sys-h">Live system</h2>
+      <div id="sys-body" aria-live="off"><div class="hint">Reading…</div></div>
+      <div class="acts sys-acts"><button class="btn" data-tool="taskmgr">Open Task Manager</button><button class="btn" data-tool="resmon">Resource Monitor</button></div>
+      <div class="hint" id="sys-msg"></div>
+    </div>
     <div class="box" id="ap-sel"><h2 class="cap">Selected</h2><div class="hint">Select a process to see its details.</div></div>
     <div class="box taglegend"><h2 class="cap">Tags</h2>
       <div class="row"><span><span class="tag">App</span></span><span class="muted">Has a visible window</span></div>
