@@ -10,14 +10,17 @@ public static class ProcessControl
     private static readonly HashSet<string> ProtectedNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "System", "Registry", "smss", "csrss", "wininit", "winlogon", "services", "lsass",
-        "svchost", "dwm", "explorer", "fontdrvhost", "MsMpEng", "claude", "rclone"
+        "svchost", "dwm", "explorer", "fontdrvhost", "MsMpEng"
     };
 
     private static volatile HashSet<string> _extraProtected = new(StringComparer.OrdinalIgnoreCase);
 
     private const uint ProcessSuspendResume = 0x0800;
 
-    /// <summary>The built-in protected names (no ".exe"), sorted. These can never be removed.</summary>
+    /// <summary>
+    /// The built-in protected names (no ".exe"), sorted: Windows itself. These can never be removed. Apps the user wants
+    /// kept safe (claude, rclone by default) are in rules.json's ExtraProtected, which the user can change.
+    /// </summary>
     public static IReadOnlyList<string> BuiltInProtected { get; } =
         ProtectedNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
 

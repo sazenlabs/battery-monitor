@@ -135,7 +135,7 @@ public sealed class StartupAuditTests
             Item("run", "HKCU", "Run", "Steam", @"C:\Steam\steam.exe"),
             Item("run", "HKCU", "Run", "Steam", @"C:\Steam\steam.exe"), // same id from the tray and a console-run service
         };
-        var (visible, win, prot) = StartupClassifier.Classify(items, @"C:\Windows");
+        var (visible, win, prot) = StartupClassifier.Classify(items, @"C:\Windows", RulesConfig.DefaultProtected);
         Assert.Equal(0, win);
         Assert.Equal(4, prot);
         Assert.Single(visible);

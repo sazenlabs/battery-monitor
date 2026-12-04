@@ -492,7 +492,7 @@ public sealed class Stage4ConfigTests : IDisposable
         Assert.False(d.BatterySaver.Enabled);
         Assert.True(d.BatterySaver.SwitchPowerMode);
         Assert.Empty(d.BatterySaver.Suspend);
-        Assert.Empty(d.ExtraProtected);
+        Assert.Equal(["claude.exe", "rclone.exe"], d.ExtraProtected);
         Assert.Empty(d.Validate().Errors);
     }
 
@@ -518,7 +518,7 @@ public sealed class Stage4ConfigTests : IDisposable
     [Theory]
     [InlineData("explorer.exe")]
     [InlineData("Explorer")]
-    [InlineData("claude.exe")]
+    [InlineData("dwm.exe")]
     [InlineData("svchost")]
     [InlineData("BatteryMonitor.Service.exe")]
     public void Protected_names_are_refused_for_autokill_and_suspend(string name)

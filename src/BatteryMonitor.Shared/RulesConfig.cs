@@ -38,11 +38,20 @@ public sealed class RulesConfig
     public BatterySaverConfig BatterySaver { get; set; } = new();
     public List<string> ExtraProtected { get; set; } = new();
 
+    /// <summary>
+    /// 0 in a rules.json written before claude and rclone left the built-in list; 1 once they were copied into
+    /// ExtraProtected (done once on load, so removing them later sticks).
+    /// </summary>
+    public int ProtectedVersion { get; set; }
+
+    /// <summary>Protected by default but removable: they were built in until 2026-12-04.</summary>
+    public static readonly string[] DefaultProtected = ["claude.exe", "rclone.exe"];
+
     public const int MaxEntries = 50;
 
     private static readonly char[] BadNameChars = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
-    public static RulesConfig Defaults() => new();
+    public static RulesConfig Defaults() => new() { ExtraProtected = [.. DefaultProtected], ProtectedVersion = 1 };
 
     /// <summary>Parses "HH:mm" (24 h). Returns null when it is not a time of day.</summary>
     public static TimeSpan? ParseTime(string? s) =>
@@ -66,6 +75,7 @@ public sealed class RulesConfig
             AlertOnUnusualDrain = AlertOnUnusualDrain,
             StuckCpuPercent = Math.Round(Clamp(StuckCpuPercent, 1, 100, 15), 1),
             StuckMinutes = Math.Round(Clamp(StuckMinutes, 1, 240, 5), 1),
+            ProtectedVersion = 1,
         };
 
         if (ParseTime(DailySummaryTime) is { } t)
@@ -192,9 +202,19 @@ public sealed class RulesStore
             }
             if (cfg is not null)
             {
+                // Older files: claude and rclone were built in, so keep them protected by copying them into the user's list.
+                bool migrate = cfg.ProtectedVersion < 1;
+                if (migrate)
+                {
+                    cfg.ExtraProtected ??= new();
+                    foreach (var n in RulesConfig.DefaultProtected.Reverse())
+                        if (!cfg.ExtraProtected.Any(e => string.Equals(ProcessControl.NormalizeName(e), ProcessControl.NormalizeName(n), StringComparison.OrdinalIgnoreCase)))
+                            cfg.ExtraProtected.Insert(0, n);
+                }
                 var (clean, errors) = cfg.Validate();
                 // Drop only the entries that failed (for example a name that was protected later).
                 _current = errors.Count == 0 ? clean : Sanitise(clean, errors);
+                if (migrate) TrySave(_current);
             }
             else
             {

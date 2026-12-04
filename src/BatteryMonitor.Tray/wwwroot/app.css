@@ -325,3 +325,7 @@ tr.cpunote td{font-size:var(--t-xs);color:var(--ink-2);background:var(--credit-w
 #sys-msg:empty{display:none}
 /* Statement: an item's name stays on one line; meta (exe, process count, Running now) wraps below it instead. */
 #stmt .lead > .tog{white-space:nowrap}
+/* Protected programs: Unprotect next to the label (Processes), sub-headings in the Rules box */
+.unprot{margin-left:8px;font-size:var(--t-xs)}
+h3.sub-cap{font-size:var(--t-xs);letter-spacing:.07em;color:var(--ink-2);font-weight:600;margin:0 0 4px}
+#ap-sel .kv .btn{margin-left:8px;min-height:24px;padding:2px 8px}

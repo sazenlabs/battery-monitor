@@ -53,7 +53,7 @@ const S = {
   series: [], sleeps: [], sel: null, stmt: null, status: null, alerts: [],
   open: new Set(), confirm: null, done: {}, suspended: new Set(),
   procs: null, apF: 'all', apOpen: new Set(), apSel: null,
-  slDays: 7, slData: null, ru: null, prot: new Set(),
+  slDays: 7, slData: null, ru: null, prot: new Set(), protBuilt: new Set(), protUser: new Set(),
 };
 const loaded = {};
 let fontsReady = false;
@@ -492,7 +492,8 @@ function liveOf(l) {
 }
 const runTag = n => n ? `<span class="run" title="${n === 1 ? 'Its process is' : n + ' of its processes are'} running now (live process list).">Running now</span>` : '';
 function stmtActs(l, ended) {
-  if (l.kind !== 'app' || isProt(l.exe)) return '';
+  if (l.kind !== 'app') return '';
+  if (isProt(l.exe)) return `<span class="noact" title="${isBuiltProt(l.exe) ? 'Part of Windows or Battery Monitor; never suspended or stopped.' : 'On your protected list. Unprotect it in Processes or Rules.'}">Protected</span>`;
   const d = S.done[l.id];
   if (d) return `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>`;
   if (ended) return `<span class="noact" title="None of its processes is running now. The row shows what it used in this period.">Ended</span>`;
@@ -624,16 +625,45 @@ const normProt = x => String(x || '').toLowerCase().replace(/\.exe$/, '');
    The tray is never elevated, so the service refuses processes owned by SYSTEM, another user or an elevated token. */
 const noActs = (name, kids) => {
   const lab = (t, tip) => `<span class="noact" title="${esc(tip)}">${t}</span>`;
-  if (isProt(name)) return lab('Protected', 'Battery Monitor never suspends or stops this process, so Windows and this app keep working.');
+  if (isBuiltProt(name)) return lab('Protected', 'Part of Windows or Battery Monitor. It is never suspended or stopped, so Windows and this app keep working. This cannot be changed.');
+  if (isProt(name)) return `<span class="noact" title="On your protected list. Unprotect it to allow Suspend and Kill.">Protected</span><button class="link unprot" data-prot="0" data-exe="${esc(normProt(name))}" data-fk="${esc(String(name).toLowerCase())}">Unprotect</button>`;
   if (kids.every(p => p.service)) return lab('Windows service', 'Services are started and stopped by Windows. To keep one from starting, use Startup.');
   if (kids.every(p => p.elevated)) return lab('Admin only', 'This runs as administrator, SYSTEM or another user. Battery Monitor can only suspend or stop your own processes.');
   return '';
 };
 const isProt = n => { n = normProt(n); return !!n && (n.startsWith('batterymonitor') || S.prot.has(n)); };
+/* Built in = Windows itself and Battery Monitor: never changeable. The rest of S.prot is the user's own list (rules.json). */
+const isBuiltProt = n => { n = normProt(n); return !!n && (n.startsWith('batterymonitor') || S.protBuilt.has(n)); };
+function setProtSets(r) {
+  S.protBuilt = new Set((r.builtInProtected || []).map(normProt));
+  S.protUser = new Set((r.config?.extraProtected || []).map(normProt));
+  S.prot = new Set([...S.protBuilt, ...S.protUser]);
+}
+/* Adds or removes one program on the user's protected list and saves the rules straight away. */
+async function setProtected(exe, on, flashKey) {
+  const n = normProt(exe);
+  try {
+    const r = await call('rules_get');
+    const cfg = r.config, list = cfg.extraProtected || (cfg.extraProtected = []);
+    const i = list.findIndex(x => normProt(x) === n);
+    if (on && i < 0) list.push(n + '.exe');
+    if (!on && i >= 0) list.splice(i, 1);
+    const res = await call('rules_set', { rules: cfg });
+    if (!res.ok) {
+      const inRule = res.errors.some(e => /^(autoKill|batterySaver)/.test(e.field));
+      flash(flashKey, inRule ? 'It is in an auto-kill or battery-saver rule. Remove it there in Rules first.' : res.errors.map(e => e.message).join(' '), true);
+      return;
+    }
+    setProtSets({ builtInProtected: r.builtInProtected, config: res.config });
+    // keep the Rules view in step, unless it has unsaved edits
+    if (S.ru && !ruDirty()) { S.ru.saved = res.config; S.ru.draft = clone(res.config); if (S.view === 'rules') renderRules(); }
+    flash(flashKey, on ? 'Protected' : 'Unprotected');
+  } catch (e) { flash(flashKey, errText(e), true); }
+}
 async function loadProt() {
   try {
     const r = await call('rules_get');
-    S.prot = new Set([...(r.builtInProtected || []), ...(r.config?.extraProtected || [])].map(normProt));
+    setProtSets(r);
     rerender();
   } catch { /* leave the list empty; the service still refuses protected processes */ }
 }
@@ -711,12 +741,23 @@ function renderSel(g) {
     ${kv('Parent', parent ? `${esc(parent.name)} (${parent.pid})` : k.parentPid ? `gone (${k.parentPid})` : '–')}
     ${svcs.length ? kv('Services', esc(svcs.join(', '))) : ''}
     ${kv('CPU', g.cpu.toFixed(1) + '%')}${kv('Memory', fmtMem(g.mem))}${kv('Power now', S.status?.onAc ? 'not attributed on AC' : `<span class="${g.pw >= 1000 ? 'pill-bad' : ''}">${fmtW(g.pw)} (est.)</span>`)}
-    ${kv('Type', tagsFor(g.kids))}</div>`;
+    ${kv('Type', tagsFor(g.kids))}
+    ${kv('Protection', isBuiltProt(g.key) ? 'Built in, cannot be changed' : isProt(g.key)
+      ? `On your list <button class="btn" data-prot="0" data-exe="${esc(normProt(g.key))}">Unprotect</button>`
+      : `Not protected <button class="btn" data-prot="1" data-exe="${esc(normProt(g.key))}">Protect</button>`)}</div>
+    ${S.done['prot:' + normProt(g.key)] ? `<p class="done${S.done['prot:' + normProt(g.key)].bad ? ' bad' : ''}" style="margin-top:6px">${esc(S.done['prot:' + normProt(g.key)].msg)}</p>` : ''}
+    <p class="hint" style="margin-top:6px">A protected program is never suspended or stopped: not from here, the tray, auto-kill or battery saver. Manage the list in Rules.</p>`;
 }
 $('#ap-body').addEventListener('click', e => {
+  const pb = e.target.closest('[data-prot]');
+  if (pb) { e.stopPropagation(); setProtected(pb.dataset.exe, pb.dataset.prot === '1', pb.dataset.fk || pb.dataset.exe); return; }
   if (tableClick('apps', e)) return;
   const r = e.target.closest('[data-sel]');
   if (r) { S.apSel = r.dataset.sel; renderApps(); }
+});
+$('#ap-sel').addEventListener('click', e => {
+  const pb = e.target.closest('[data-prot]');
+  if (pb) setProtected(pb.dataset.exe, pb.dataset.prot === '1', 'prot:' + pb.dataset.exe);
 });
 $('#ap-q').oninput = renderApps;
 $$('#ap-chips .chip').forEach(c => c.onclick = () => { S.apF = c.dataset.f; renderApps(); });
@@ -872,7 +913,7 @@ async function loadRules(initial) {
     const [r, al] = await Promise.all([call('rules_get'), call('alerts', { sinceUtc: iso(Date.now() - 7 * 86400e3) })]);
     S.ruAlerts = al || [];
     const keep = S.ru && ruDirty();
-    S.prot = new Set([...(r.builtInProtected || []), ...(r.config?.extraProtected || [])].map(normProt));
+    setProtSets(r);
     S.ru = { saved: r.config, saver: r.saver, builtin: r.builtInProtected, errors: keep ? S.ru.errors : {}, draft: keep ? S.ru.draft : clone(r.config) };
     clearError('#ru-error');
     renderRules();
@@ -930,16 +971,18 @@ function renderRules() {
     <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
 
   const sv = S.ru.saver, hist = [...(S.ruAlerts || [])].sort((a, b) => b.utc.localeCompare(a.utc)).slice(0, 10);
-  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${txtIn(`extraProtected.${i}`, 'Protected program')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="Remove ${esc(n || 'this program')}">Remove</button></div>`).join('');
+  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${txtIn(`extraProtected.${i}`, 'Protected program')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="Unprotect ${esc(n || 'this program')}">Unprotect</button></div>`).join('');
   $('#ru-aside').innerHTML = `
-    <div class="box"><h2 class="cap">Never touched automatically</h2>
-      <div class="row"><span>Built in</span><span class="hint">Locked</span></div>
-      <div class="names">${S.ru.builtin.map(n => `<span class="tag">${esc(n)}</span>`).join('')}</div>
-      <p class="hint">Plus any program whose name starts with BatteryMonitor.</p>
-      <h2 class="cap" style="margin-top:var(--s4)">Added by you</h2>
-      ${extraRows || '<div class="hint" style="padding:4px 0">None added.</div>'}
+    <div class="box" id="ru-prot"><h2 class="cap">Protected programs</h2>
+      <p class="hint" style="margin-bottom:var(--s3)">Never suspended or stopped: not by Suspend or Kill, the tray, auto-kill or battery saver.</p>
+      <h3 class="sub-cap">Yours</h3>
+      ${extraRows || '<div class="hint" style="padding:4px 0">None. Every program that isn\'t built in can be suspended or stopped.</div>'}
       ${ruErr('extraProtected')}
-      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-act="add" data-list="extraProtected">Add</button></div>
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-act="add" data-list="extraProtected">Add program</button></div>
+      <p class="hint" style="margin-top:6px">Unprotect or Add, then Save. Or use Protect / Unprotect on a program in Processes, which saves at once.</p>
+      <h3 class="sub-cap" style="margin-top:var(--s4)">Built in · cannot be changed</h3>
+      <div class="names">${S.ru.builtin.map(n => `<span class="tag">${esc(n)}</span>`).join('')}</div>
+      <p class="hint">Windows itself (stopping these can crash or freeze the PC; Defender is guarded by Windows anyway), plus Battery Monitor.</p>
     </div>
     <div class="box"><h2 class="cap">Battery saver now</h2>
       ${sv.active ? `<div class="row"><span>Status</span><span class="v cr">On</span></div>

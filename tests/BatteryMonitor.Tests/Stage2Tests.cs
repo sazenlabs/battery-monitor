@@ -44,7 +44,7 @@ public sealed class ProtectedListTests
     [Theory]
     [InlineData("explorer")]
     [InlineData("SVCHOST")]
-    [InlineData("claude")]
+    [InlineData("dwm")]
     [InlineData("BatteryMonitor.Service")]
     public void Protected_names_are_refused(string name) =>
         Assert.NotNull(ProcessControl.ProtectedReason(1234, name));
