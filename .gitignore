@@ -6,6 +6,8 @@ publish/
 
 # Kept local, not published
 LOG.md
+LOG.backup-*.md
+LAPTOP-NOTES.md
 CLAUDE.md
 .devrun.log
 .impeccable/
