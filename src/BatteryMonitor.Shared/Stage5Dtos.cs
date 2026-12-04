@@ -9,7 +9,13 @@ public sealed record HealthCurrentDto(string Day, int DesignMwh, int FullMwh, in
 /// <summary>The last reading of one calendar month. ChangePct is the change in percent-of-design since the month before.</summary>
 public sealed record HealthMonthDto(string Month, int DesignMwh, int FullMwh, int? Cycles, double PercentOfDesign, double? ChangePct);
 
-public sealed record HealthDto(bool HasData, HealthCurrentDto? Current, List<HealthMonthDto> Months, DateTime? LastReportUtc, string? Error);
+public sealed record HealthDto(bool HasData, HealthCurrentDto? Current, List<HealthMonthDto> Months, DateTime? LastReportUtc, string? Error)
+{
+    /// <summary>Capacity worked out from the app's own discharge readings; null until there is enough.</summary>
+    public MeasuredHealthDto? Measured { get; init; }
+    /// <summary>Set when the battery's own full-charge figure has not changed for months of use.</summary>
+    public StaleGaugeDto? StaleGauge { get; init; }
+}
 
 public sealed record ChargeSessionDto(DateTime PluggedInUtc, int FromPct, int ToPct, double MinutesOnCharger, double MinutesAt95);
 

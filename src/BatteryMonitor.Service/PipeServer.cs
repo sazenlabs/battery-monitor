@@ -109,6 +109,18 @@ public sealed class PipeServer : BackgroundService
     /// <summary>Name of a running process, null when it has ended; replaceable in tests.</summary>
     internal Func<int, string?> NameOfPid { get; set; } = ProcessControl.NameOf;
 
+    /// <summary>Health from the battery report, plus the app's own measured capacity (raw samples, 14 days) and a
+    /// warning when the report's figure has stopped changing.</summary>
+    private HealthDto Health()
+    {
+        var rows = _db.HealthRows();
+        var h = HealthSummary.Build(rows, _db.GetMeta(HealthSummary.MetaKey), _db.GetMeta(HealthSummary.ErrorKey));
+        if (!h.HasData) return h;
+        var now = DateTime.UtcNow;
+        var samples = _db.ChargeRows(now.AddDays(-14), now).Select(r => new DischargeSample(r.Utc, r.Pct, r.OnAc, r.RateMw)).ToList();
+        return h with { Measured = MeasuredHealth.Estimate(samples, h.Current!.DesignMwh), StaleGauge = MeasuredHealth.Stale(rows) };
+    }
+
     /// <summary>Handles a request from a fully trusted in-process caller (tests).</summary>
     public string Handle(string? line) => Handle(line, CallerInfo.Internal);
 
@@ -156,7 +168,7 @@ public sealed class PipeServer : BackgroundService
                 case "alerts": return Ser(_db.AlertsSince(req.SinceUtc ?? DateTime.UtcNow.AddHours(-1)));
                 case "rules_get": return RulesGet();
                 case "rules_set": return RulesSet(req);
-                case "health": return Ser(HealthSummary.Build(_db.HealthRows(), _db.GetMeta(HealthSummary.MetaKey), _db.GetMeta(HealthSummary.ErrorKey)));
+                case "health": return Ser(Health());
                 case "charging": return Ser(Charging(req));
                 case "screen_state": return ScreenState(req);
                 case "screen_split": return Ser(_db.ScreenSplit(From(req), To(req)));

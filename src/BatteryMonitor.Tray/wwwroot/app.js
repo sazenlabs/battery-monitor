@@ -917,7 +917,9 @@ const hoursText = h => h >= 0.01 ? fmtDur(h * 3600) : '0 m';
 
 function navHealth() {
   const he = S.he;
-  $('#n-health').textContent = he?.hasData ? Math.round(he.current.percentOfDesign) + '%' : '';
+  // With a stale battery figure, the nav shows the app's own measurement instead (marked "~").
+  $('#n-health').textContent = !he?.hasData ? '' : he.staleGauge && he.measured ? '~' + Math.round(he.measured.percentOfDesign) + '%'
+    : Math.round(he.current.percentOfDesign) + '%';
 }
 async function loadHealth(initial) {
   if (initial) clearError('#he-error');
@@ -965,10 +967,20 @@ function renderHealth() {
   const c = he.current, ms = he.months;
   const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
   const lost = c.lostLast6MonthsPct;
+  // The app's own measurement, and a warning when the battery's figure has stopped changing.
+  const me = he.measured, sg = he.staleGauge;
+  const staleBox = sg ? `<div class="box later" style="margin-top:var(--s5)"><svg class="i"><use href="#i-info"/></svg><div><b>The battery's own figure looks out of date</b>
+    <p>Its full charge has stayed at ${fmtMwh(c.fullMwh)} since ${new Date(sg.since + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} (${sg.days} days${sg.cyclesThen != null ? `, ${sg.cyclesThen} → ${sg.cyclesNow} charge cycles` : ''}). Real batteries lose some capacity with use, so ${c.percentOfDesign.toFixed(0)}% is what the battery last learned, not what it holds now.${me ? ` This app's own measurement says about <b>${Math.round(me.percentOfDesign)}%</b>.` : ''}
+    A calibration lets the battery relearn: charge to 100%, run it down to a few percent, charge again (on Lenovo: Vantage → Battery → Battery Gauge Reset).</p></div></div>` : '';
+  const measuredRows = me
+    ? row('<b>Measured by this app</b>', `about ${Math.round(me.percentOfDesign)}% (${fmtMwh(me.fullMwh)})`) +
+      `<p class="hint" style="margin-top:var(--s1)">Rough estimate from ${me.runs} ${me.runs === 1 ? 'discharge' : 'discharges'} since ${dayLabel(Date.parse(me.fromUtc))}: ${fmtMwh(me.energyMwh)} drawn took ${me.percentUsed}% off the gauge. Measured draw can read up to ~10–15% low, so the real figure may be a little higher.</p>`
+    : row('Measured by this app', 'not enough yet') + '<p class="hint" style="margin-top:var(--s1)">Needs at least 30% of discharge on battery in the last 14 days, in runs of 5% or more.</p>';
   const table = [...ms].reverse().slice(0, 12).map(m => `<tr class="${m.changePct != null && m.changePct <= -1 ? 'flag' : ''}"><td>${monthLabel(m.month)}</td><td class="r">${fmtMwh(m.fullMwh)}</td><td class="r">${m.percentOfDesign.toFixed(1)}%</td><td class="r">${m.cycles ?? '–'}</td><td class="r">${m.changePct == null ? '–' : signed(m.changePct)}</td></tr>`).join('');
-  body.innerHTML = `
+  body.innerHTML = `${staleBox}
     <div class="grid2" style="margin-top:var(--s5)">
-      <div>${row('<b>Capacity left</b>', c.percentOfDesign.toFixed(1) + '% of original')}
+      <div>${row(sg ? 'Capacity, battery\'s figure' : '<b>Capacity left</b>', c.percentOfDesign.toFixed(1) + '% of original')}
+        ${measuredRows}
         ${row('Full charge now', fmtMwh(c.fullMwh))}
         ${row('Designed for', fmtMwh(c.designMwh))}
         ${row('Charge cycles', c.cycles ?? '–')}
