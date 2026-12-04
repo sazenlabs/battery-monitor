@@ -694,7 +694,7 @@ function renderApps() {
   $('#ap-body').innerHTML = h;
   $('#ap-empty').hidden = gs.length > 0;
   const at = S.procsUpd ? new Date(S.procsUpd).toLocaleTimeString('en-GB') : '';
-  $('#ap-live').innerHTML = `<span class="dot pulse"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? ' · on AC, so Power now is not measured per process' : ''}`;
+  $('#ap-live').innerHTML = `<span class="dot ap-dot"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? ' · on AC, so Power now is not measured per process' : ''}`;
   renderSel(gs.find(g => g.key === S.apSel));
 }
 function renderSel(g) {

@@ -312,9 +312,8 @@ td.name .lead > .tog{margin-left:-22px}
 
 /* Running now (Statement), live line (Processes), live system box */
 .run{display:inline-flex;align-items:center;gap:5px;font-size:var(--t-xs);color:var(--credit);font-weight:600;white-space:nowrap;cursor:help}
-.run::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--credit);animation:pulse 2s ease-in-out infinite}
-.dot.pulse{display:inline-block;margin-right:6px;vertical-align:1px;animation:pulse 2s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.run::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--credit)}
+.dot.ap-dot{display:inline-block;margin-right:6px;vertical-align:1px}
 #ap-live{color:var(--ink-3);font-size:var(--t-xs);margin-top:2px}
 tr.cpunote td{font-size:var(--t-xs);color:var(--ink-2);background:var(--credit-wash);padding:8px 10px;border-bottom:1px solid var(--rule)}
 .sysm{padding-bottom:4px;border-bottom:1px dotted var(--leader)}
