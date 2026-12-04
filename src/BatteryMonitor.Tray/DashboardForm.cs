@@ -196,6 +196,20 @@ internal sealed class DashboardForm : Form
                 var (ok, msg) = SystemStats.OpenTool(Str(args, "tool"));
                 return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(ok, msg), PipeProtocol.Json));
             }
+            case "pick_program":
+            {
+                // Browse for a program that isn't running or in the recent list; only its file name is used.
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "Choose a program to protect",
+                    Filter = "Programs (*.exe)|*.exe",
+                    CheckFileExists = true,
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                };
+                if (dlg.ShowDialog(this) != DialogResult.OK) return Wrap(id, "{\"cancelled\":true}");
+                var file = Path.GetFileName(dlg.FileName);
+                return Wrap(id, JsonSerializer.Serialize(new { cancelled = false, name = file, display = DisplayNames.Resolve(dlg.FileName, file) }, PipeProtocol.Json));
+            }
             case "export_csv":
                 return Wrap(id, await ExportCsvAsync(args));
             case "kill":

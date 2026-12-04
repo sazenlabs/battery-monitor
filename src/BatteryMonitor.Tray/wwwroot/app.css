@@ -331,3 +331,15 @@ h3.sub-cap{font-size:var(--t-xs);letter-spacing:.07em;color:var(--ink-2);font-we
 #ap-sel .kv .btn{margin-left:8px;min-height:24px;padding:2px 8px}
 #ru-prot .pname{font-weight:500;display:inline-block;padding:5px 0}
 #ru-prot .row{align-items:center}
+/* Protected programs picker (Rules) */
+.picker{margin-top:var(--s3);border:1px solid var(--rule);background:var(--paper);padding:var(--s3)}
+.picker .search{width:100%;min-width:0}
+.pk-list{max-height:320px;overflow-y:auto;margin-top:var(--s2);padding-right:4px}
+.pk-cap{font-size:var(--t-xs);text-transform:uppercase;letter-spacing:.07em;color:var(--ink-3);font-weight:600;margin:var(--s3) 0 2px}
+.pk-row{display:flex;justify-content:space-between;align-items:center;gap:var(--s3);padding:6px 0;border-bottom:1px dotted var(--leader);font-size:var(--t-sm)}
+.pk-row:last-child{border-bottom:0}
+.pk-name{display:flex;flex-direction:column;min-width:0}
+.pk-name > span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-row .btn{min-height:24px;padding:2px 8px;flex:none}
+.pk-foot{display:flex;justify-content:space-between;align-items:center;margin-top:var(--s3);gap:var(--s3)}
+.pk-name .meta{font-size:var(--t-xs);color:var(--ink-3)}

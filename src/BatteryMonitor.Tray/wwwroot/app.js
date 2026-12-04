@@ -406,7 +406,7 @@ bsvg.addEventListener('keydown', e => { // keyboard alternative: arrows move a w
 
 /* ---------- statement table ---------- */
 const OTHER_AFTER = 14;
-const rerender = () => { if (S.stmt) renderStmt(); if (S.procs) renderApps(); };
+const rerender = () => { if (S.stmt) renderStmt(); if (S.procs) renderApps(); if (S.view === 'rules' && S.ru) { renderProtYours(); if (S.pick?.open) renderPickList(); } };
 
 function renderStmt() {
   const st = S.stmt, tb = $('#stmt-body');
@@ -652,13 +652,19 @@ async function setProtected(exe, on, flashKey) {
     if (!res.ok) {
       const inRule = res.errors.some(e => /^(autoKill|batterySaver)/.test(e.field));
       flash(flashKey, inRule ? 'It is in an auto-kill or battery-saver rule. Remove it there in Rules first.' : res.errors.map(e => e.message).join(' '), true);
-      return;
+      return false;
     }
     setProtSets({ builtInProtected: r.builtInProtected, config: res.config });
-    // keep the Rules view in step, unless it has unsaved edits
-    if (S.ru && !ruDirty()) { S.ru.saved = res.config; S.ru.draft = clone(res.config); if (S.view === 'rules') renderRules(); }
+    // Keep the Rules view in step. Only the protected list changes, so other unsaved edits there stay as they are,
+    // and a later Save sends the new list.
+    if (S.ru) {
+      S.ru.saved.extraProtected = [...res.config.extraProtected];
+      S.ru.draft.extraProtected = [...res.config.extraProtected];
+      if (S.view === 'rules') renderProtYours();
+    }
     flash(flashKey, on ? 'Protected' : 'Unprotected');
-  } catch (e) { flash(flashKey, errText(e), true); }
+    return true;
+  } catch (e) { flash(flashKey, errText(e), true); return false; }
 }
 async function loadProt() {
   try {
@@ -971,17 +977,12 @@ function renderRules() {
     <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
 
   const sv = S.ru.saver, hist = [...(S.ruAlerts || [])].sort((a, b) => b.utc.localeCompare(a.utc)).slice(0, 10);
-  // Saved names are shown as text (fixed; only Unprotect); only a row added since the last save is a text box.
-  const savedProt = new Set((S.ru.saved.extraProtected || []).map(normProt));
-  const extraRows = d.extraProtected.map((n, i) => `<div class="row"><span>${savedProt.has(normProt(n)) && n ? `<span class="pname">${esc(n)}</span>` : txtIn(`extraProtected.${i}`, 'Program to protect, for example code.exe')}${ruErr(`extraProtected.${i}`)}</span><button class="btn rm" data-act="rm" data-list="extraProtected" data-i="${i}" aria-label="${savedProt.has(normProt(n)) ? 'Unprotect' : 'Remove'} ${esc(n || 'this program')}">${savedProt.has(normProt(n)) ? 'Unprotect' : 'Remove'}</button></div>`).join('');
   $('#ru-aside').innerHTML = `
     <div class="box" id="ru-prot"><h2 class="cap">Protected programs</h2>
       <p class="hint" style="margin-bottom:var(--s3)">Never suspended or stopped: not by Suspend or Kill, the tray, auto-kill or battery saver.</p>
       <h3 class="sub-cap">Yours</h3>
-      ${extraRows || '<div class="hint" style="padding:4px 0">None. Every program that isn\'t built in can be suspended or stopped.</div>'}
-      ${ruErr('extraProtected')}
-      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-act="add" data-list="extraProtected">Add program</button></div>
-      <p class="hint" style="margin-top:6px">Unprotect or Add, then Save. Or use Protect / Unprotect on a program in Processes, which saves at once.</p>
+      <div id="ru-yours"></div>
+      <div id="ru-pick"></div>
       <h3 class="sub-cap" style="margin-top:var(--s4)">Built in · cannot be changed</h3>
       <div class="names">${S.ru.builtin.map(n => `<span class="tag">${esc(n)}</span>`).join('')}</div>
       <p class="hint">Windows itself (stopping these can crash or freeze the PC; Defender is guarded by Windows anyway), plus Battery Monitor.</p>
@@ -996,8 +997,110 @@ function renderRules() {
       ${hist.length ? collapseAlerts(hist.map(a => ({ ...a }))).map(a => `<div class="row"><span><b>${esc(alertTitle(a))}</b><br><span class="hint">${esc(a.message)}${a.count > 1 ? ` · ${a.count} times` : ''}</span></span><span class="hint">${dayLabel(Date.parse(a.utc))} ${hm(Date.parse(a.utc))}</span></div>`).join('')
         : '<div class="hint" style="padding:4px 0">No alerts in the last 7 days.</div>'}
     </div>`;
+  renderProtYours();
+  renderPick();
   ruButtons();
 }
+
+/* ---------- protected programs: your list and the picker (both save at once) ---------- */
+function renderProtYours() {
+  const host = $('#ru-yours');
+  if (!host || !S.ru) return;
+  const list = S.ru.saved.extraProtected || [];
+  const msg = S.done['yours'];
+  host.innerHTML = (list.length ? list.map(n => `<div class="row"><span class="pname">${esc(n)}</span><button class="btn" data-unprot="${esc(normProt(n))}" aria-label="Unprotect ${esc(n)}">Unprotect</button></div>`).join('')
+    : '<div class="hint" style="padding:4px 0">None. Every program that isn\'t built in can be suspended or stopped.</div>') +
+    (msg ? `<p class="done${msg.bad ? ' bad' : ''}" style="margin-top:6px">${esc(msg.msg)}</p>` : '');
+}
+S.pick = { open: false, q: '', running: [], recent: [], loading: false, err: '' };
+function renderPick() {
+  const host = $('#ru-pick');
+  if (!host) return;
+  if (!S.pick.open) {
+    host.innerHTML = `<div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-pk-open>Add program</button></div>
+      <p class="hint" style="margin-top:6px">Changes here save at once. Protect / Unprotect in Processes does the same.</p>`;
+    return;
+  }
+  host.innerHTML = `<div class="picker">
+      <input class="search" id="pk-q" type="search" placeholder="Search programs" aria-label="Search programs to protect" value="${esc(S.pick.q)}" autocomplete="off" spellcheck="false">
+      <div class="pk-list" id="pk-list" role="list"></div>
+      <div class="pk-foot"><button class="btn" data-pk-browse>Browse for a program…</button><button class="link" data-pk-close>Done</button></div>
+    </div>`;
+  renderPickList();
+}
+function renderPickList() {
+  const host = $('#pk-list');
+  if (!host) return;
+  if (S.pick.loading) { host.innerHTML = '<div class="hint" style="padding:6px 0">Loading programs…</div>'; return; }
+  const q = S.pick.q.trim().toLowerCase();
+  const match = a => !q || a.display.toLowerCase().includes(q) || a.exe.toLowerCase().includes(q);
+  const row = a => {
+    const n = normProt(a.exe), d = S.done['pk:' + n];
+    const st = d ? `<span class="done${d.bad ? ' bad' : ''}">${esc(d.msg)}</span>`
+      : isBuiltProt(n) ? '<span class="noact" title="Part of Windows or Battery Monitor; always protected.">Built in</span>'
+      : S.protUser.has(n) ? '<span class="noact">Protected</span>'
+      : `<button class="btn" data-pk-add="${esc(a.exe)}" aria-label="Protect ${esc(a.display)}">Protect</button>`;
+    const meta = [a.display.toLowerCase() !== a.exe.toLowerCase() ? a.exe : '', a.count > 1 ? a.count + ' processes' : ''].filter(Boolean).join(' · ');
+    return `<div class="pk-row" role="listitem"><span class="pk-name"><span>${esc(a.display)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</span>${st}</div>`;
+  };
+  const run = S.pick.running.filter(match), rec = S.pick.recent.filter(match);
+  let h = '';
+  if (run.length) h += `<h4 class="pk-cap">Running now</h4>` + run.map(row).join('');
+  if (rec.length) h += `<h4 class="pk-cap">Used in the last 7 days</h4>` + rec.map(row).join('');
+  if (!h) h = `<div class="hint" style="padding:6px 0">${S.pick.err ? esc(S.pick.err) : q ? 'No running or recent program matches. Use Browse for a program.' : 'No programs found.'}</div>`;
+  host.innerHTML = h;
+}
+async function openPick() {
+  Object.assign(S.pick, { open: true, q: '', loading: true, err: '', running: [], recent: [] });
+  renderPick();
+  $('#pk-q')?.focus();
+  // The running list comes fast; the 7-day history (a week's statement) follows when it is ready.
+  const stP = call('statement', { fromUtc: iso(Date.now() - 7 * 864e5), toUtc: iso(Date.now() + 60e3) }).catch(() => null);
+  const m = new Map();
+  try {
+    const now = await call('processes_now');
+    for (const p of now.processes) {
+      const k = p.name.toLowerCase();
+      const g = m.get(k) || m.set(k, { exe: p.name, display: p.displayName || p.name, count: 0, app: false, mem: 0 }).get(k);
+      g.count++; g.app ||= !!p.app; g.mem += p.workingSetBytes || 0;
+    }
+    // Apps with a window first, then by memory, so the programs you use are near the top.
+    S.pick.running = [...m.values()].sort((a, b) => (b.app - a.app) || b.mem - a.mem);
+    S.pick.loading = false; renderPickList();
+    const st = await stP;
+    S.pick.recent = (st?.apps || []).filter(a => !m.has(a.key)).map(a => ({ exe: a.children?.[0]?.name || a.key, display: a.name, count: 0 }))
+      .sort((a, b) => a.display.localeCompare(b.display));
+  } catch (e) { S.pick.err = errText(e); }
+  S.pick.loading = false;
+  renderPickList();
+}
+async function pickAdd(exe) {
+  await setProtected(exe, true, 'pk:' + normProt(exe));
+  renderPickList();
+}
+$('#ru-aside').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.closest('[data-pk-open]')) { openPick(); return; }
+  if (t.closest('[data-pk-close]')) { S.pick.open = false; renderPick(); $('[data-pk-open]')?.focus(); return; }
+  const add = t.closest('[data-pk-add]');
+  if (add) { pickAdd(add.dataset.pkAdd); return; }
+  if (t.closest('[data-pk-browse]')) {
+    try {
+      const r = await call('pick_program');
+      if (r.cancelled) return;
+      // show it at the top of the list with its status, then protect it
+      if (!S.pick.running.some(a => a.exe.toLowerCase() === r.name.toLowerCase()))
+        S.pick.recent.unshift({ exe: r.name, display: r.display || r.name, count: 0 });
+      S.pick.q = r.name.replace(/\.exe$/i, ''); const qi = $('#pk-q'); if (qi) qi.value = S.pick.q;
+      await pickAdd(r.name);
+    } catch (err) { S.pick.err = errText(err); renderPickList(); }
+    return;
+  }
+  const un = t.closest('[data-unprot]');
+  if (un) { un.disabled = true; await setProtected(un.dataset.unprot, false, 'yours'); renderProtYours(); renderPickList(); }
+});
+$('#ru-aside').addEventListener('input', e => { if (e.target.id === 'pk-q') { S.pick.q = e.target.value; renderPickList(); } });
+$('#ru-aside').addEventListener('keydown', e => { if (e.target.id === 'pk-q' && e.key === 'Escape') { S.pick.open = false; renderPick(); $('[data-pk-open]')?.focus(); } });
 
 function ruButtons() {
   const dirty = ruDirty();
