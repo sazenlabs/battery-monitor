@@ -49,7 +49,7 @@ const errText = e => e?.message === 'service_unavailable' ? 'The Battery Monitor
 
 /* ---------- state ---------- */
 const S = {
-  view: 'statement', range: 'day', dom: [0, 1], now: Date.now(), end: Date.now(),
+  view: 'statement', range: 'day', anchor: null, len: 12 * 3600e3, fast: [], fastApps: {}, dom: [0, 1], now: Date.now(), end: Date.now(),
   series: [], sleeps: [], sel: null, stmt: null, status: null, alerts: [],
   open: new Set(), confirm: null, done: {}, suspended: new Set(),
   procs: null, apF: 'all', apOpen: new Set(), apSel: null,
@@ -173,21 +173,70 @@ $('#notices').addEventListener('click', e => {
 });
 
 /* ---------- statement: period and chart ---------- */
+/* The period is a range kind (hour, day, week, custom) plus an anchor: null means "ends now" (live);
+   otherwise the end of a rolling period, or for Day any time inside that calendar day. */
+const LEN = { hour: 3600e3, week: 7 * 864e5 };
+const isLive = () => S.anchor == null;
+const spanLen = () => S.dom[1] - S.dom[0];
+const lenText = ms => ms % 864e5 === 0 && ms >= 2 * 864e5 ? `${ms / 864e5} days` : ms % 3600e3 === 0 ? `${ms / 3600e3} h` : fmtDur(ms / 1000);
 function setDomain() {
   const now = Date.now(); S.now = now;
-  if (S.range === 'hour') S.dom = [now - 3600e3, now];
-  else if (S.range === 'week') S.dom = [now - 7 * 86400e3, now];
-  else { const d = new Date(now); d.setHours(0, 0, 0, 0); S.dom = [d.getTime(), d.getTime() + 86400e3]; }
+  if (S.range === 'day') {
+    const d = new Date(S.anchor ?? now); d.setHours(0, 0, 0, 0);
+    const e = new Date(d); e.setDate(e.getDate() + 1);
+    S.dom = [d.getTime(), e.getTime()];
+  } else {
+    const end = S.anchor ?? now;
+    S.dom = [end - (S.range === 'custom' ? S.len : LEN[S.range]), end];
+  }
   S.end = Math.min(now, S.dom[1]);
+  $('#st-next').disabled = $('#st-live').disabled = isLive();
+  $('#st-prev').disabled = S.dom[0] < now - 366 * 864e5;
+  $$('#st-seg button').forEach(x => x.setAttribute('aria-pressed', x.dataset.r === S.range));
+  $('#st-custom').textContent = (S.range === 'custom' ? lenText(S.len) : 'Custom') + ' ▾';
 }
-const SNAP = () => S.range === 'hour' ? 60e3 : S.range === 'week' ? 3600e3 : 900e3;
-
-$$('#st-seg button').forEach(b => b.onclick = () => {
-  S.range = b.dataset.r; S.sel = null;
-  $$('#st-seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
-  S.confirm = null;
+const SNAP = () => spanLen() <= 2 * 3600e3 ? 60e3 : spanLen() <= 2 * 864e5 ? 900e3 : 3600e3;
+function setPeriod(range, anchor, len) {
+  S.range = range; S.anchor = anchor ?? null; if (len) S.len = len;
+  S.sel = null; S.confirm = null;
   loadStatement(true);
+}
+function stepPeriod(dir) {
+  const now = Date.now();
+  if (S.range === 'day') {
+    const d = new Date(S.dom[0]); d.setDate(d.getDate() + dir);
+    const today = new Date(now); today.setHours(0, 0, 0, 0);
+    setPeriod('day', d.getTime() >= today.getTime() ? null : d.getTime());
+  } else {
+    const end = S.dom[1] + dir * spanLen();
+    setPeriod(S.range, end >= now - 1000 ? null : end);
+  }
+}
+$('#st-prev').onclick = () => stepPeriod(-1);
+$('#st-next').onclick = () => stepPeriod(1);
+$('#st-live').onclick = () => setPeriod(S.range);
+function pickOpen(open) {
+  $('#st-pick').hidden = !open; $('#st-custom').setAttribute('aria-expanded', open);
+  if (!open) return;
+  const loc = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60e3); return d.toISOString().slice(0, 16); };
+  $('#st-from').value = loc(S.dom[0]); $('#st-to').value = loc(S.end);
+  $('#st-pick-msg').classList.remove('fast-note');
+}
+$$('#st-seg button').forEach(b => b.onclick = () => {
+  if (b.dataset.r === 'custom') { pickOpen($('#st-pick').hidden); return; }
+  pickOpen(false);
+  setPeriod(b.dataset.r);
 });
+$$('#st-pick [data-len]').forEach(b => b.onclick = () => { pickOpen(false); setPeriod('custom', null, +b.dataset.len * 3600e3); });
+$('#st-pick [data-yday]').onclick = () => { pickOpen(false); const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 1); setPeriod('day', d.getTime()); };
+$('#st-pick-x').onclick = () => pickOpen(false);
+$('#st-go').onclick = () => {
+  const a = Date.parse($('#st-from').value), b = Math.min(Date.parse($('#st-to').value), Date.now());
+  const msg = $('#st-pick-msg');
+  if (!(a < b) || b - a < 5 * 60e3) { msg.textContent = 'Pick a From time at least 5 minutes before To.'; msg.classList.add('fast-note'); return; }
+  pickOpen(false);
+  setPeriod('custom', b >= Date.now() - 60e3 ? null : b, b - a);
+};
 
 let loadToken = 0;
 async function loadStatement(initial) {
@@ -200,15 +249,15 @@ async function loadStatement(initial) {
   }
   try {
     const [series, sleeps] = await Promise.all([
-      call('battery_series', { fromUtc: iso(S.dom[0]), toUtc: iso(S.now + 60e3), maxPoints: 700 }),
+      call('battery_series', { fromUtc: iso(S.dom[0]), toUtc: iso(spanTo()), maxPoints: 700 }),
       // sleep_sessions lists sleeps that start after fromUtc, so ask from 3 days earlier and keep the ones that
     // overlap the period: a night's sleep that began yesterday still covers this morning.
-    call('sleep_sessions', { fromUtc: iso(S.dom[0] - 3 * 864e5), toUtc: iso(S.now + 60e3) }),
+    call('sleep_sessions', { fromUtc: iso(S.dom[0] - 3 * 864e5), toUtc: iso(spanTo()) }),
     ]);
     if (tok !== loadToken) return;
     S.series = (series.points || []).map(p => ({ t: Date.parse(p[0]), pct: p[1], rate: p[2], ac: p[3] }));
     S.sleeps = (sleeps || []).map(s => ({ a: Date.parse(s.sleepUtc), b: Date.parse(s.resumeUtc), lost: s.percentLost }))
-      .filter(s => s.b > S.dom[0]);
+      .filter(s => s.b > S.dom[0] && s.a < S.dom[1]);
     updateTitle();
     drawBal();
     await loadItems(tok);
@@ -225,8 +274,9 @@ async function loadStatement(initial) {
     if (tok === loadToken) { loaded.statement = true; S.loadingStmt = false; }
   }
 }
+const spanTo = () => isLive() ? S.now + 60e3 : S.end;
 async function loadItems(tok = loadToken) {
-  const a = S.sel ? S.sel[0] : S.dom[0], b = S.sel ? S.sel[1] : S.now + 60e3;
+  const a = S.sel ? S.sel[0] : S.dom[0], b = S.sel ? S.sel[1] : spanTo();
   // The live process list says which apps in the statement still run (ended ones get no Suspend/Kill).
   const [stmt, now] = await Promise.all([call('statement', { fromUtc: iso(a), toUtc: iso(b) }), call('processes_now').catch(() => null)]);
   if (tok !== loadToken) return;
@@ -239,8 +289,8 @@ async function loadItems(tok = loadToken) {
 function updateTitle() {
   const whole = !S.sel;
   const [a, b] = S.sel || [S.dom[0], S.end];
-  $('#st-title').textContent = S.range === 'hour' ? 'Last hour' : S.range === 'week' ? 'Last 7 days' : dayLabel(S.dom[0]);
-  $('#st-range').textContent = S.range === 'week' && whole ? `${dayLabel(a)} – ${dayLabel(b)}` : `${hm(a)} – ${hm(b)}`;
+  $('#st-title').textContent = periodTitle();
+  $('#st-range').textContent = spanLen() > 2 * 864e5 && whole ? `${dayLabel(a)} – ${dayLabel(b)}` : `${hm(a)} – ${b === S.dom[1] && S.range === 'day' ? '24:00' : hm(b)}`;
   $('#sel-reset').hidden = whole;
   const net = pctAt(a) != null && pctAt(b) != null ? pctAt(a) - pctAt(b) : null;
   const st = S.stmt;
@@ -257,6 +307,12 @@ function updateTitle() {
   $('#sel-text').innerHTML = whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
     : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`;
 }
+function periodTitle() {
+  const [a, b] = S.dom;
+  if (S.range === 'day') return dayLabel(a);
+  if (isLive()) return S.range === 'hour' ? 'Last hour' : S.range === 'week' ? 'Last 7 days' : `Last ${lenText(S.len)}`;
+  return new Date(a).toDateString() === new Date(b - 1).toDateString() ? dayLabel(a) : `${dayLabel(a)} – ${dayLabel(b)}`;
+}
 function pctAt(t) {
   const s = S.series;
   if (!s.length) return null;
@@ -264,6 +320,49 @@ function pctAt(t) {
   for (let i = 1; i < s.length; i++) if (t <= s[i].t) { const a = s[i - 1], b = s[i]; return a.pct + (b.pct - a.pct) * (t - a.t) / Math.max(1, b.t - a.t); }
   return s[s.length - 1].pct;
 }
+
+/* Fast drain: on battery and drawing more than FAST_PCT_H % of the full charge per hour (empty in under 2 h).
+   Runs of such samples (gaps up to 2 min, at least 2 min long) are drawn red and named by their top apps. */
+const FAST_PCT_H = 50;
+function fastRuns() {
+  const thr = (S.status?.fullMwh || 56420) * FAST_PCT_H / 100, pts = S.series, runs = [];
+  let cur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.ac || p.rate == null || -p.rate < thr) continue;
+    if (cur && p.t - cur.b <= 120e3) { cur.b = p.t; cur.sum += -p.rate; cur.n++; continue; }
+    const prev = pts[i - 1];
+    cur = { a: prev && !prev.ac && p.t - prev.t <= 120e3 ? prev.t : p.t, b: p.t, sum: -p.rate, n: 1 };
+    runs.push(cur);
+  }
+  return runs.filter(r => r.b - r.a >= 120e3 && r.n >= 2)
+    .map(r => ({ a: r.a, b: r.b, w: r.sum / r.n / 1000, drop: Math.max(0, (pctAt(r.a) ?? 0) - (pctAt(r.b) ?? 0)), key: r.a + '|' + r.b }));
+}
+async function loadFastApps() {
+  for (const r of S.fast) {
+    if (S.fastApps[r.key] !== undefined) continue;
+    S.fastApps[r.key] = null; // pending
+    try {
+      const st = await call('statement', { fromUtc: iso(r.a), toUtc: iso(r.b) });
+      const tot = st.apps.reduce((p, x) => p + x.energyMwh, 0);
+      S.fastApps[r.key] = [...st.apps].sort((x, y) => y.energyMwh - x.energyMwh)
+        .filter((x, i) => i === 0 || x.energyMwh >= .15 * tot).slice(0, 3).map(x => x.name);
+    } catch { S.fastApps[r.key] = []; }
+    if (S.view === 'statement') { drawBal(); renderFastNote(); }
+  }
+}
+function renderFastNote() {
+  const n = $('#fast-note'), r = [...S.fast].sort((x, y) => y.b - x.b)[0];
+  n.hidden = !r;
+  if (!r) { n.innerHTML = ''; return; }
+  const apps = S.fastApps[r.key];
+  const more = S.fast.length > 1 ? ` ${S.fast.length} fast stretches in this period; latest shown.` : '';
+  n.innerHTML = `<b>Fast drain ${hm(r.a)} – ${hm(r.b)}</b> · ${r.w.toFixed(0)} W average · −${r.drop.toFixed(0)}% in ${fmtDur((r.b - r.a) / 1000)}` +
+    (apps ? (apps.length ? ` · mostly ${esc(apps.join(', '))}` : '') : ' · finding the apps…') +
+    `. <button class="link" id="fast-sel">Itemise this stretch</button>${more}`;
+  $('#fast-sel').onclick = () => { S.sel = [r.a, r.b]; applySel(); };
+}
+const fastAt = t => S.fast.find(r => r.a <= t && t <= r.b);
 
 /* balance line */
 const BH = 210, PADL = 34, PADR = 12, PADT = 12, PADB = 26;
@@ -283,10 +382,16 @@ function drawBal() {
 
   // x axis ticks
   const [d0, d1] = S.dom;
-  if (S.range === 'day') {
-    for (let h = 0; h <= 24; h += 3) { const t = d0 + h * 3600e3; s += `<text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="${h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}" fill="${mu}">${pad(h % 24)}:00</text>`; }
-  } else if (S.range === 'hour') {
-    for (let m = 0; m <= 60; m += 10) { const t = d0 + m * 60e3; s += `<text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="${m === 0 ? 'start' : m === 60 ? 'end' : 'middle'}" fill="${mu}">${hm(t)}</text>`; }
+  if (d1 - d0 <= 2 * 864e5) {
+    // ticks on round local times, at most about 8 of them; midnight shows the day except on the Day view
+    const st = [10, 15, 30, 60, 120, 180, 240, 360, 720].map(m => m * 60e3).find(x => (d1 - d0) / x <= 8) || 720 * 60e3;
+    const m0 = new Date(d0); m0.setHours(0, 0, 0, 0);
+    for (let t = m0.getTime() + Math.ceil((d0 - m0.getTime()) / st) * st; t <= d1; t += st) {
+      const anc = t - d0 < st * .3 ? 'start' : d1 - t < st * .3 ? 'end' : 'middle';
+      const mid = new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 && S.range !== 'day';
+      if (mid) s += `<line x1="${bx(t)}" x2="${bx(t)}" y1="${PADT}" y2="${BH - PADB}" stroke="${hair}"/>`;
+      s += `<text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="${anc}" fill="${mu}">${mid ? dayLabel(t).replace(/ \w+$/, '') : hm(t)}</text>`;
+    }
   } else {
     const d = new Date(d0); d.setHours(0, 0, 0, 0);
     for (let t = d.getTime() + 86400e3; t < d1; t += 86400e3) s += `<line x1="${bx(t)}" x2="${bx(t)}" y1="${PADT}" y2="${BH - PADB}" stroke="${hair}"/><text x="${bx(t)}" y="${BH - 8}" font-size="11" text-anchor="middle" fill="${mu}">${dayLabel(t).replace(/ \w+$/, '')}</text>`;
@@ -295,7 +400,7 @@ function drawBal() {
   const pts = S.series;
   if (pts.length < 2) {
     s += `<text x="${BW / 2}" y="${BH / 2}" text-anchor="middle" font-size="13" fill="${mu}">${S.stmt || loaded.statement ? 'Not enough samples in this period yet.' : 'Loading the balance line'}</text>`;
-    bsvg.innerHTML = s; return;
+    bsvg.innerHTML = s; S.fast = []; renderFastNote(); return;
   }
 
   // sleeps (hatch)
@@ -309,18 +414,29 @@ function drawBal() {
   // selection
   if (S.sel) s += `<rect x="${bx(S.sel[0])}" y="${PADT}" width="${Math.max(1, bx(S.sel[1]) - bx(S.sel[0]))}" height="${BH - PADT - PADB}" fill="var(--sel)" stroke="${cr}" stroke-dasharray="3 3"/>`;
 
-  // line segments: thick green on AC, ink while draining; break across long gaps with no sleep
+  // fast-drain bands (behind the line) with a label naming the top apps where there is room
+  S.fast = fastRuns();
+  let labelEnd = -1;
+  for (const r of S.fast) {
+    const x0 = bx(r.a), w = Math.max(3, bx(r.b) - x0);
+    s += `<rect x="${x0}" y="${PADT}" width="${w}" height="${BH - PADT - PADB}" fill="${db}" opacity=".13"><title>Fast drain ${hm(r.a)} – ${hm(r.b)}, ${r.w.toFixed(0)} W. Click to itemise.</title></rect>`;
+    // short label in the chart; the apps are in the hover readout and the note under the chart
+    const label = `Fast ${r.w.toFixed(0)} W`;
+    const tw = label.length * 6.4, lx = Math.min(Math.max(x0 + w / 2 - tw / 2, PADL + 2), BW - PADR - tw);
+    if (lx > labelEnd + 8) { s += `<text x="${lx}" y="${PADT + 30}" font-size="11" font-weight="600" fill="${db}">${esc(label)}</text>`; labelEnd = lx + tw; }
+  }
+  // line segments: thick green on AC, ink while draining, red in a fast drain; break across long gaps with no sleep
   const gap = Math.max(10 * 60e3, 4 * (d1 - d0) / 700);
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
     if (b.t - a.t > gap && !S.sleeps.some(sl => sl.a < b.t && sl.b > a.t)) continue;
-    const ac = a.ac && b.ac;
-    s += `<line x1="${bx(a.t)}" y1="${by(a.pct)}" x2="${bx(b.t)}" y2="${by(b.pct)}" stroke="${ac ? cr : ink}" stroke-width="${ac ? 3.5 : 2}" stroke-linecap="round"/>`;
+    const ac = a.ac && b.ac, fast = !ac && S.fast.some(r => r.a <= a.t && b.t <= r.b);
+    s += `<line x1="${bx(a.t)}" y1="${by(a.pct)}" x2="${bx(b.t)}" y2="${by(b.pct)}" stroke="${ac ? cr : fast ? db : ink}" stroke-width="${ac || fast ? 3.5 : 2}" stroke-linecap="round"/>`;
   }
 
   // forecast to empty (only when the period extends past now)
   const last = pts[pts.length - 1], stt = S.status;
-  if (stt && !stt.onAc && stt.timeLeftMinutes != null && d1 > last.t + 60e3) {
+  if (isLive() && stt && !stt.onAc && stt.timeLeftMinutes != null && d1 > last.t + 60e3) {
     const emptyT = Date.now() + stt.timeLeftMinutes * 60e3, endT = Math.min(emptyT, d1);
     const endP = last.pct * (1 - (endT - last.t) / Math.max(1, emptyT - last.t));
     s += `<line x1="${bx(last.t)}" y1="${by(last.pct)}" x2="${bx(endT)}" y2="${by(Math.max(0, endP))}" stroke="${mu}" stroke-width="2" stroke-dasharray="5 4"/>`;
@@ -341,7 +457,9 @@ function drawBal() {
   s += `<circle cx="${lx}" cy="${by(last.pct)}" r="5.5" fill="var(--paper)" stroke="${ink}" stroke-width="2.5"/><text x="${lx + (la === 'end' ? -9 : 9)}" y="${by(last.pct) - 9}" text-anchor="${la}" font-size="12" font-weight="600" fill="${ink}">${last.pct}% ${fresh ? 'now' : 'at ' + hm(last.t)}</text>`;
   s += '<g id="bal-hov" pointer-events="none"></g>';
   bsvg.innerHTML = s;
-  bsvg.setAttribute('aria-label', `Battery balance, ${S.range === 'hour' ? 'last hour' : S.range === 'week' ? 'last 7 days' : 'today'}. Lowest point ${low.pct} percent at ${hm(low.t)}. ${fresh ? 'Now' : 'Latest'} ${last.pct} percent.`);
+  renderFastNote();
+  loadFastApps();
+  bsvg.setAttribute('aria-label', `Battery balance, ${periodTitle()}. Lowest point ${low.pct} percent at ${hm(low.t)}. ${fresh ? 'Now' : 'Latest'} ${last.pct} percent.`);
 }
 addEventListener('resize', drawBal);
 
@@ -352,7 +470,8 @@ const tAt = e => {
   const sn = SNAP();
   return Math.max(S.dom[0], Math.min(S.end, Math.round(t / sn) * sn));
 };
-bsvg.addEventListener('pointerdown', e => { drag = tAt(e); bsvg.setPointerCapture(e.pointerId); });
+let moved = false;
+bsvg.addEventListener('pointerdown', e => { drag = tAt(e); moved = false; bsvg.setPointerCapture(e.pointerId); });
 /* Hover readout: a guide line, a dot on the nearest sample and a label with time, percent and draw.
    Inside a sleep it names the sleep instead. Hidden while dragging a selection. */
 function hoverAt(e) {
@@ -371,7 +490,9 @@ function hoverAt(e) {
   if (close && !sl) {
     const w = near.rate == null ? null : Math.abs(near.rate) / 1000;
     const draw = near.ac ? (near.rate > 0 ? `charging +${w.toFixed(1)} W` : 'on AC') : w != null ? `drawing ${w.toFixed(1)} W` : '';
-    label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}`;
+    const fr = !near.ac && fastAt(near.t);
+    const fa = fr && S.fastApps[fr.key];
+    label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}${fr ? ' · fast drain' + (fa?.length ? ': ' + fa.slice(0, 2).join(', ') : '') : ''}`;
     px = bx(near.t); py = by(near.pct);
   } else if (sl) label = `Asleep ${hm(sl.a)} – ${hm(sl.b)} · −${Math.max(0, sl.lost)}%`;
   else label = `${hm(t)} · no samples`;
@@ -386,9 +507,18 @@ bsvg.addEventListener('pointerleave', () => { const g = $('#bal-hov'); if (g) g.
 bsvg.addEventListener('pointermove', e => {
   if (drag === null) { hoverAt(e); return; }
   const t = tAt(e);
-  if (Math.abs(t - drag) >= SNAP()) { S.sel = [Math.min(drag, t), Math.max(drag, t)]; drawBal(); }
+  if (Math.abs(t - drag) >= SNAP()) { moved = true; S.sel = [Math.min(drag, t), Math.max(drag, t)]; drawBal(); }
 });
-bsvg.addEventListener('pointerup', () => { if (drag === null) return; drag = null; if (S.sel) applySel(); });
+bsvg.addEventListener('pointerup', e => {
+  if (drag === null) return;
+  drag = null;
+  if (!moved) { // a click (no drag) on a red band itemises that fast-drain stretch
+    const r = bsvg.getBoundingClientRect(), x = (e.clientX - r.left) * BW / r.width;
+    const f = fastAt(S.dom[0] + (x - PADL) / (BW - PADL - PADR) * spanLen());
+    if (f) { S.sel = [f.a, f.b]; applySel(); return; }
+  }
+  if (S.sel) applySel();
+});
 function applySel() { S.confirm = null; updateTitle(); drawBal(); loadItems().catch(e => showError('#st-error', e, () => loadItems())); }
 $('#sel-reset').onclick = () => { S.sel = null; applySel(); };
 bsvg.tabIndex = 0;
@@ -396,7 +526,7 @@ bsvg.addEventListener('keydown', e => { // keyboard alternative: arrows move a w
   if (!['ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
   e.preventDefault();
   if (e.key === 'Escape') { S.sel = null; applySel(); return; }
-  const win = S.range === 'hour' ? 10 * 60e3 : S.range === 'week' ? 86400e3 : 3600e3;
+  const win = spanLen() <= 2 * 3600e3 ? 10 * 60e3 : spanLen() <= 2 * 864e5 ? 3600e3 : 86400e3;
   let a = S.sel ? S.sel[0] : S.end - win;
   a += (e.key === 'ArrowLeft' ? -1 : 1) * (S.sel ? win : 0);
   a = Math.max(S.dom[0], Math.min(S.end - win, a));
@@ -1605,7 +1735,7 @@ window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, rea
   setInterval(refreshLive, 10000);
   const navTick = () => call('health').then(h => { S.he = h; navHealth(); }).catch(() => {});
   navTick(); setInterval(navTick, 600000);
-  setInterval(() => { if (S.view === 'statement' && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
+  setInterval(() => { if (S.view === 'statement' && isLive() && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
   setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
   setInterval(sysTick, 2000);
   if (S.view === 'apps') sysTick();

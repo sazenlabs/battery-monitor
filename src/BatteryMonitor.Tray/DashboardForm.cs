@@ -25,12 +25,19 @@ internal sealed class DashboardForm : Form
     /// <summary>Completes once the page has loaded (or failed to).</summary>
     public Task Ready => _ready.Task;
 
+    /// <summary>The app icon (battery on a green tile) for the window and taskbar; falls back to Windows' generic one.</summary>
+    private static Icon AppIcon()
+    {
+        using var st = typeof(DashboardForm).Assembly.GetManifestResourceStream("BatteryMonitor.Tray.app.ico");
+        return st is null ? SystemIcons.Application : new Icon(st);
+    }
+
     public DashboardForm(PipeClient client, bool screenshotMode = false)
     {
         _client = client;
         Text = "Battery Monitor";
         MinimumSize = new Size(1024, 700);
-        Icon = SystemIcons.Application;
+        Icon = AppIcon();
         BackColor = Color.FromArgb(0xf6, 0xf4, 0xef);
         Controls.Add(_web);
 
