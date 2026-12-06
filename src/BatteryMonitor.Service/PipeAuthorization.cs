@@ -21,7 +21,7 @@ public static class PipeAuthorization
     {
         "status", "top", "alerts", "battery_series", "statement", "processes_now", "sleep_sessions", "rules_get",
         "health", "charging", "screen_split", "startup_list", "startup_changes", "reports_list", "report_get",
-        "export_battery", "export_apps",
+        "export_battery", "export_apps", "sensors", "sensor_series",
     };
 
     /// <summary>Process actions: mutating, and the target must be owned by the caller unless an elevated admin.</summary>

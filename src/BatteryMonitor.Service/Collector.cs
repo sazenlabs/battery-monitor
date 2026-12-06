@@ -15,6 +15,7 @@ public sealed class Collector : BackgroundService
     private readonly PowerEvents _power;
     private readonly BatterySaver _saver;
     private readonly WeeklyReportService? _weekly;
+    private readonly HardwareSensors? _sensors;
     private readonly RulesEngine _engine;
     private readonly IConfiguration _config;
     private readonly ILogger<Collector> _log;
@@ -33,7 +34,8 @@ public sealed class Collector : BackgroundService
     private (DateTime PrevLoop, int Before, DateTime Now, int After)? _pendingGap;
 
     public Collector(Db db, LiveState live, IConfiguration config, ILogger<Collector> log,
-        RulesStore rules, PowerEvents power, BatterySaver saver, IProcessControl processControl, WeeklyReportService? weekly = null)
+        RulesStore rules, PowerEvents power, BatterySaver saver, IProcessControl processControl, WeeklyReportService? weekly = null,
+        HardwareSensors? sensors = null)
     {
         _db = db;
         _live = live;
@@ -42,6 +44,7 @@ public sealed class Collector : BackgroundService
         _power = power;
         _saver = saver;
         _weekly = weekly;
+        _sensors = sensors;
         _config = config;
         var seconds = config.GetValue<int>("SampleSeconds", 30);
         if (seconds < 1) seconds = 30;
@@ -230,6 +233,17 @@ public sealed class Collector : BackgroundService
         }
 
         _db.InsertProcesses(attributed);
+
+        // CPU temperature and package power, when the PawnIO driver is there. Never lets a sensor problem stop the sample.
+        if (_sensors is not null)
+        {
+            try
+            {
+                var s = _sensors.Read();
+                if (s.TempC is not null || s.PackageW is not null) _db.InsertSensor(now, s.TempC, s.PackageW);
+            }
+            catch (Exception ex) { _log.LogWarning(ex, "Saving CPU sensors failed"); }
+        }
 
         if (battery.Percent >= 0)
             _live.Update(battery, attributed, energyElapsed.TotalHours, energy);

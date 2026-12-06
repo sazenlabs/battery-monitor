@@ -33,6 +33,7 @@ builder.Services.AddSingleton(sp => new BatterySaver(sp.GetRequiredService<IProc
     sp.GetRequiredService<IPowerMode>(), sp.GetRequiredService<Db>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<BatterySaver>()));
 builder.Services.AddSingleton<LiveState>();
+builder.Services.AddSingleton<HardwareSensors>();
 builder.Services.AddSingleton(sp => new StartupService(sp.GetRequiredService<Db>(), new SystemStartupSource(),
     new StartupManager(new RegistryStartup(), new ScServiceConfig(), new ComTaskConfig(), handlesUser: false),
     enumerateUser: !WindowsServiceHelpers.IsWindowsService()));

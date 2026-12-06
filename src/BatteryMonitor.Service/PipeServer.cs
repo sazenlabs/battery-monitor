@@ -22,12 +22,14 @@ public sealed class PipeServer : BackgroundService
     private readonly StartupService? _startup;
     private readonly WeeklyReportService? _reports;
     private readonly Func<BatterySample> _readBattery;
+    private readonly HardwareSensors? _sensors;
 
     public PipeServer(LiveState state, Db db, IConfiguration config, ILogger<PipeServer> log,
         RulesStore? rules = null, BatterySaver? saver = null, StartupService? startup = null, WeeklyReportService? reports = null,
-        Func<BatterySample>? readBattery = null)
+        Func<BatterySample>? readBattery = null, HardwareSensors? sensors = null)
     {
         _readBattery = readBattery ?? BatteryReader.Read;
+        _sensors = sensors;
         _state = state;
         _db = db;
         _log = log;
@@ -180,6 +182,8 @@ public sealed class PipeServer : BackgroundService
                 case "report_get": return _reports is null ? Unavailable() : Ser(_reports.Get(req.Path));
                 case "export_battery": return Ser(ExportBattery(req));
                 case "export_apps": return Ser(ExportApps(req));
+                case "sensors": return _sensors is null ? Unavailable() : Ser(_sensors.Read());
+                case "sensor_series": return Ser(SensorSeries(req));
                 default: return Ser(new ActionResultDto(false, $"Unknown op {req.Op}."));
             }
         }
@@ -260,6 +264,14 @@ public sealed class PipeServer : BackgroundService
         var pts = _db.BatterySeries(From(req), To(req), req.MaxPoints ?? 600);
         return new BatterySeriesDto(pts
             .Select(p => new object?[] { p.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), p.Percent, p.RateMw, p.OnAc })
+            .ToList());
+    }
+
+    private SensorSeriesDto SensorSeries(PipeRequest req)
+    {
+        var pts = _db.SensorSeries(From(req), To(req), req.MaxPoints ?? 600);
+        return new SensorSeriesDto(pts
+            .Select(p => new object?[] { p.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), p.TempC, p.PackageW })
             .ToList());
     }
 

@@ -262,13 +262,16 @@ async function loadStatement(initial) {
     clearError('#st-error');
   }
   try {
-    const [series, sleeps] = await Promise.all([
+    const [series, sleeps, temps] = await Promise.all([
       call('battery_series', { fromUtc: iso(S.dom[0]), toUtc: iso(spanTo()), maxPoints: 700 }),
       // sleep_sessions lists sleeps that start after fromUtc, so ask from 3 days earlier and keep the ones that
     // overlap the period: a night's sleep that began yesterday still covers this morning.
     call('sleep_sessions', { fromUtc: iso(S.dom[0] - 3 * 864e5), toUtc: iso(spanTo()) }),
+    // saved CPU temperature and power (needs the PawnIO driver; an empty list without it)
+    call('sensor_series', { fromUtc: iso(S.dom[0]), toUtc: iso(spanTo()), maxPoints: 700 }).catch(() => null),
     ]);
     if (tok !== loadToken) return;
+    S.temps = (temps?.points || []).map(p => ({ t: Date.parse(p[0]), c: p[1], w: p[2] }));
     S.series = (series.points || []).map(p => ({ t: Date.parse(p[0]), pct: p[1], rate: p[2], ac: p[3] }));
     S.sleeps = (sleeps || []).map(s => ({ a: Date.parse(s.sleepUtc), b: Date.parse(s.resumeUtc), lost: s.percentLost }))
       .filter(s => s.b > S.dom[0] && s.a < S.dom[1]);
@@ -519,7 +522,10 @@ function hoverAt(e) {
     const draw = near.ac ? (near.rate > 0 ? `charging +${w.toFixed(1)} W` : 'on AC') : w != null ? `drawing ${w.toFixed(1)} W` : '';
     const fr = !near.ac && fastAt(near.t);
     const fa = fr && S.fastApps[fr.key];
-    label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}${fr ? ' · fast drain' + (fa?.length ? ': ' + fa.slice(0, 2).join(', ') : '') : ''}`;
+    let cpu = null;
+    for (const p of S.temps || []) if (!cpu || Math.abs(p.t - near.t) < Math.abs(cpu.t - near.t)) cpu = p;
+    const cpuTxt = cpu && Math.abs(cpu.t - near.t) <= 120e3 && cpu.c != null ? ` · CPU ${Math.round(cpu.c)} °C${cpu.w != null ? ' ' + cpu.w.toFixed(0) + ' W' : ''}` : '';
+    label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}${cpuTxt}${fr ? ' · fast drain' + (fa?.length ? ': ' + fa.slice(0, 2).join(', ') : '') : ''}`;
     px = bx(near.t); py = by(near.pct);
   } else if (sl) label = `Asleep ${hm(sl.a)} – ${hm(sl.b)} · −${Math.max(0, sl.lost)}%`;
   else label = `${hm(t)} · no samples`;
@@ -929,7 +935,7 @@ $('#ap-clear').onclick = () => { $('#ap-q').value = ''; S.apF = 'all'; renderApp
 /* ---------- live system (Processes view) ---------- */
 // Readings come from the tray itself (performance counters in the signed-in session), every 2 s while the view is open.
 const SYS_N = 60;
-S.sys = { h: { cpu: [], mem: [], gpu: [], disk: [], net: [] }, last: null, busy: false };
+S.sys = { h: { cpu: [], mem: [], gpu: [], disk: [], net: [], temp: [], pkg: [] }, last: null, sens: null, busy: false };
 const fmtRate = b => b == null ? '–' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s' : b >= 1024 ? Math.round(b / 1024) + ' KB/s' : Math.round(b) + ' B/s';
 function spark(arr, max) {
   const W = 100, H = 22, n = arr.length;
@@ -952,16 +958,41 @@ function renderSys() {
     metric('GPU', pct(d.gpuPercent), 'busiest engine type, as Task Manager shows it', h.gpu, 100) +
     metric('Disk', pct(d.diskActivePercent), `read ${fmtRate(d.diskReadBps)} · write ${fmtRate(d.diskWriteBps)}`, h.disk, 100) +
     metric('Network', `↓ ${fmtRate(d.netDownBps)}`, `up ${fmtRate(d.netUpBps)}`, h.net) +
-    `<div class="row"><span>Temperature</span><span class="v" title="${esc(d.tempNote || '')}">${d.tempC != null ? d.tempC.toFixed(0) + ' °C' : 'not reported'}</span></div>` +
-    (d.tempC == null && d.tempNote ? `<div class="hint">${esc(d.tempNote)}</div>` : '') +
+    sensorsHtml(d, metric) +
     `<div class="row"><span>Battery</span><span class="v">${st ? st.percent + '% · ' : ''}${bat}</span></div>` +
     `<div class="row"><span>Up since boot</span><span class="v">${upTxt}</span></div>`;
+}
+/* CPU temperature, power and clocks come from the service (LibreHardwareMonitorLib through the PawnIO driver). */
+const ghz = m => m == null ? '–' : (m / 1000).toFixed(2) + ' GHz';
+function sensorsHtml(d, metric) {
+  const s = S.sys.sens, h = S.sys.h;
+  if (!s || s.state !== 'ok') {
+    const why = s?.state === 'no_driver'
+      ? `${esc(s.note)} <button class="link" id="get-pawnio">Get PawnIO from its official site</button> and install it; readings appear here within a minute.`
+      : s?.note ? esc(s.note) : d.tempNote ? esc(d.tempNote) : '';
+    return `<div class="row"><span>CPU temperature</span><span class="v">${d.tempC != null ? d.tempC.toFixed(0) + ' °C' : s ? 'not available' : '…'}</span></div>` +
+      (why ? `<div class="hint">${why}</div>` : '');
+  }
+  const hot = Math.max(...h.temp.filter(v => v > 0), s.tempC ?? 0);
+  const word = s.tempC >= 90 ? ' · hot: the CPU slows itself down near its limit' : '';
+  const cores = s.cores.length ? `<table class="cores"><thead><tr><th>Core</th><th class="r">Clock</th><th class="r">Effective</th><th class="r">Power</th></tr></thead><tbody>` +
+    s.cores.map(c => `<tr><td>#${c.n}</td><td class="r">${ghz(c.clockMhz)}</td><td class="r">${ghz(c.effectiveMhz)}</td><td class="r">${c.powerW != null ? c.powerW.toFixed(1) + ' W' : '–'}</td></tr>`).join('') +
+    `</tbody></table>` : '';
+  return metric('CPU temperature', s.tempC != null ? s.tempC.toFixed(0) + ' °C' : '–', `hottest in the last 2 min ${hot.toFixed(0)} °C${word}`, h.temp, 105) +
+    metric('CPU power', s.packageW != null ? s.packageW.toFixed(1) + ' W' : '–',
+      `whole chip · clock ${ghz(s.avgClockMhz)} set, ${ghz(s.avgEffectiveMhz)} effective (the average over idle moments)`, h.pkg) +
+    cores;
 }
 async function sysTick() {
   if (S.view !== 'apps' || document.hidden || S.sys.busy) return;
   S.sys.busy = true;
   try {
-    const d = await call('system_now');
+    const [d, sens] = await Promise.all([call('system_now'),
+      call('sensors').catch(e => ({ state: 'error', note: errText(e), cores: [] }))]);
+    S.sys.sens = sens;
+    if (sens.state === 'ok') {
+      for (const [k, v] of [['temp', sens.tempC], ['pkg', sens.packageW]]) { S.sys.h[k].push(v ?? 0); if (S.sys.h[k].length > SYS_N) S.sys.h[k].shift(); }
+    }
     const h = S.sys.h, push = (k, v) => { h[k].push(v ?? 0); if (h[k].length > SYS_N) h[k].shift(); };
     if (d.cpuPercent != null) { // the first reading has no rates yet
       push('cpu', d.cpuPercent); push('gpu', d.gpuPercent);
@@ -975,6 +1006,7 @@ async function sysTick() {
   } finally { S.sys.busy = false; }
 }
 $('#sys-box').addEventListener('click', async e => {
+  if (e.target.closest('#get-pawnio')) { call('open_pawnio').catch(() => {}); return; }
   const b = e.target.closest('[data-tool]');
   if (!b) return;
   try {

@@ -147,6 +147,21 @@ internal sealed class DashboardForm : Form
             case "statement":
                 return Wrap(id, await _client.CallRawAsync(new PipeRequest("statement",
                     FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"))));
+            case "sensors":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest("sensors")));
+            case "sensor_series":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest("sensor_series",
+                    FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"), MaxPoints: Int(args, "maxPoints"))));
+            case "open_pawnio":
+            {
+                // Only ever the official PawnIO site; the page cannot pass a URL.
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Sensors.PawnIoUrl) { UseShellExecute = true })?.Dispose();
+                    return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(true, "Opened."), PipeProtocol.Json));
+                }
+                catch (Exception ex) { return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(false, ex.Message), PipeProtocol.Json)); }
+            }
             case "sleep_sessions":
                 return Wrap(id, await _client.CallRawAsync(new PipeRequest("sleep_sessions",
                     FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"))));

@@ -25,7 +25,8 @@ public static class PipeProtocol
 /// processes_now, sleep_sessions, rules_get, rules_set (which carries Rules), health, charging (Days 7 or 30),
 /// screen_state (ScreenOn), screen_split, startup_list (UserItems from the tray), startup_set (Id, Enabled or ChangeId, Name,
 /// PerDayMwh), startup_record (Change, or ChangeId to mark one undone), startup_changes, reports_list, report_get (Path),
-/// export_battery or export_apps (FromUtc, ToUtc).
+/// export_battery or export_apps (FromUtc, ToUtc), sensors (CPU temperature, power, clocks now),
+/// sensor_series (FromUtc, ToUtc, MaxPoints).
 /// </summary>
 public sealed record PipeRequest(string Op, int? N = null, int? Pid = null, DateTime? SinceUtc = null,
     DateTime? FromUtc = null, DateTime? ToUtc = null, int? MaxPoints = null, RulesConfig? Rules = null,

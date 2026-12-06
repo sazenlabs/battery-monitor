@@ -24,7 +24,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
 
     private static readonly HashSet<string> SampleTables = new(StringComparer.Ordinal)
     {
-        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes"
+        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes", "sensor_samples"
     };
 
     private readonly string _connectionString;
@@ -142,8 +142,14 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 undone_utc   TEXT NULL,
                 per_day_mwh  REAL NULL
             );
-            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '3');
-            UPDATE meta SET value = '3' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 3;
+            CREATE TABLE IF NOT EXISTS sensor_samples (
+                utc        TEXT NOT NULL,
+                cpu_temp_c REAL NULL,
+                cpu_w      REAL NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_sensor_samples_utc ON sensor_samples(utc);
+            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '4');
+            UPDATE meta SET value = '4' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 4;
             """);
         tx.Commit();
     }
@@ -167,6 +173,33 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         cmd.Parameters.AddWithValue("$baseline", baselineMwh);
         cmd.ExecuteNonQuery();
         tx.Commit();
+    }
+
+    /// <summary>Saves one CPU temperature / package power reading (either may be null).</summary>
+    public void InsertSensor(DateTime utc, double? tempC, double? packageW)
+    {
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "INSERT INTO sensor_samples(utc, cpu_temp_c, cpu_w) VALUES ($utc, $t, $w);";
+        cmd.Parameters.AddWithValue("$utc", Iso(utc));
+        cmd.Parameters.AddWithValue("$t", (object?)tempC ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$w", (object?)packageW ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Saved CPU readings in [from, to), oldest first, reduced to at most <paramref name="maxPoints"/>.</summary>
+    public IReadOnlyList<SensorPoint> SensorSeries(DateTime from, DateTime to, int maxPoints)
+    {
+        var list = new List<SensorPoint>();
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "SELECT utc, cpu_temp_c, cpu_w FROM sensor_samples WHERE utc >= $from AND utc < $to ORDER BY utc;";
+        cmd.Parameters.AddWithValue("$from", Iso(from));
+        cmd.Parameters.AddWithValue("$to", Iso(to));
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            list.Add(new SensorPoint(Parse(r.GetString(0)), r.IsDBNull(1) ? null : r.GetDouble(1), r.IsDBNull(2) ? null : r.GetDouble(2)));
+        return Sensors.Downsample(list, from, to, maxPoints);
     }
 
     public void InsertProcesses(IEnumerable<ProcessSample> procs)
@@ -336,6 +369,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
             cmd.CommandText = """
                 DELETE FROM battery_samples WHERE utc < $cutoff;
                 DELETE FROM process_samples WHERE utc < $cutoff;
+                DELETE FROM sensor_samples WHERE utc < $cutoff;
                 DELETE FROM rollup_hours WHERE hour_utc < $rollupCutoff;
                 DELETE FROM rollup_apps WHERE hour_utc < $rollupCutoff;
                 """;
