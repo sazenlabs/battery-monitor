@@ -13,7 +13,7 @@ public sealed record SystemNowDto(
     double? DiskReadBps, double? DiskWriteBps, double? DiskActivePercent,
     double? NetDownBps, double? NetUpBps,
     double? TempC, string? TempNote,
-    long UptimeSeconds);
+    long UptimeSeconds, DateTime? LastStartUtc = null, string? LastStartKind = null);
 
 /// <summary>
 /// Reads CPU, memory, GPU, disk, network and temperature from Windows performance counters and the memory API.
@@ -83,6 +83,7 @@ public sealed class SystemStats : IDisposable
 
         var (down, up) = ReadNet();
         var (tempC, tempNote) = ReadTemp();
+        var start = LastStart();
 
         return new SystemNowDto(
             cpu is double c ? Math.Clamp(c, 0, 100) : null,
@@ -94,7 +95,43 @@ public sealed class SystemStats : IDisposable
             dr, dw, idle is double i ? Math.Clamp(100 - i, 0, 100) : null,
             down, up,
             tempC, tempNote,
-            Environment.TickCount64 / 1000);
+            Environment.TickCount64 / 1000, start?.Utc, start?.Kind);
+    }
+
+    private (DateTime Utc, string Kind)? _start;
+    private DateTime _startRead = DateTime.MinValue;
+
+    /// <summary>
+    /// When the laptop last started or woke, from the System event log (cached for a minute). With Fast Startup,
+    /// "Shut down" hibernates Windows, so the Windows uptime runs on through shutdowns, hibernate and sleep.
+    /// Kernel-Boot 27 gives the boot type (0 full start, 1 Fast Startup, 2 resume from hibernation); Kernel-Power 107
+    /// is a resume from sleep (it also follows a hibernation resume, which then keeps the boot type).
+    /// </summary>
+    private (DateTime Utc, string Kind)? LastStart()
+    {
+        if (DateTime.UtcNow - _startRead < TimeSpan.FromMinutes(1)) return _start;
+        _startRead = DateTime.UtcNow;
+        try
+        {
+            (DateTime Utc, string Kind)? boot = null, wake = null;
+            using (var r = new System.Diagnostics.Eventing.Reader.EventLogReader(new System.Diagnostics.Eventing.Reader.EventLogQuery("System",
+                System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27]]") { ReverseDirection = true }))
+            using (var e = r.ReadEvent())
+                if (e?.TimeCreated is DateTime t)
+                {
+                    var type = e.Properties.Count > 0 ? Convert.ToInt32(e.Properties[0].Value) : -1;
+                    boot = (t.ToUniversalTime(), type switch { 0 => "full", 1 => "fast_startup", 2 => "hibernate", _ => "start" });
+                }
+            using (var r = new System.Diagnostics.Eventing.Reader.EventLogReader(new System.Diagnostics.Eventing.Reader.EventLogQuery("System",
+                System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=107]]") { ReverseDirection = true }))
+            using (var e = r.ReadEvent())
+                if (e?.TimeCreated is DateTime t) wake = (t.ToUniversalTime(), "sleep");
+            _start = boot is { } b && (wake is not { } w || w.Utc - b.Utc < TimeSpan.FromMinutes(3)) ? b : wake ?? boot;
+        }
+        catch { _start = null; }
+        return _start;
     }
 
     /// <summary>GPU use as Task Manager shows it: per engine type, the sum over that type's engines; the busiest type wins.</summary>

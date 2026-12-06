@@ -986,7 +986,7 @@ function renderSys() {
     metric('Network', `↓ ${fmtRate(d.netDownBps)}`, `up ${fmtRate(d.netUpBps)}`, h.net) +
     sensorsHtml(d, metric) +
     `<div class="row"><span>Battery</span><span class="v">${st ? st.percent + '% · ' : ''}${bat}</span></div>` +
-    `<div class="row"><span>Up since boot</span><span class="v">${upTxt}</span></div>`;
+    startHtml(d, upTxt);
 }
 /* CPU temperature, power and clocks come from the service (LibreHardwareMonitorLib through the PawnIO driver). */
 const ghz = m => m == null ? '–' : (m / 1000).toFixed(2) + ' GHz';
@@ -1008,6 +1008,17 @@ function sensorsHtml(d, metric) {
     metric('CPU power', s.packageW != null ? s.packageW.toFixed(1) + ' W' : '–',
       `whole chip · clock ${ghz(s.avgClockMhz)} set, ${ghz(s.avgEffectiveMhz)} effective (the average over idle moments)`, h.pkg) +
     cores;
+}
+/* "Up since boot" alone misleads: with Fast Startup, Shut down hibernates Windows, so its uptime runs on for days.
+   Show when the laptop last started or woke, then the Windows figure with what it means. */
+function startHtml(d, upTxt) {
+  const t = d.lastStartUtc ? Date.parse(d.lastStartUtc) : null;
+  const how = { full: 'full start', fast_startup: 'started (Fast Startup)', hibernate: 'resumed from hibernation', sleep: 'woke from sleep', start: 'started' }[d.lastStartKind] || 'started';
+  const when = t == null ? null : new Date(t).toDateString() === new Date().toDateString() ? hm(t) : `${dayLabel(t)} ${hm(t)}`;
+  const since = Date.now() - d.uptimeSeconds * 1000;
+  return (when ? `<div class="row"><span>On since</span><span class="v">${when} · ${fmtDur((Date.now() - t) / 1000)}</span></div><div class="hint">Last ${how}.</div>` : '') +
+    `<div class="row"><span>Windows running</span><span class="v">${upTxt}</span></div>` +
+    `<div class="hint">Since the last Restart, ${dayLabel(since)} ${hm(since)}. Shut down with Fast Startup, hibernate and sleep don't reset it.</div>`;
 }
 async function sysTick() {
   if (S.view !== 'apps' || document.hidden || S.sys.busy) return;
