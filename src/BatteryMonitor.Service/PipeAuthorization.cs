@@ -21,7 +21,7 @@ public static class PipeAuthorization
     {
         "status", "top", "alerts", "battery_series", "statement", "processes_now", "sleep_sessions", "rules_get",
         "health", "charging", "screen_split", "startup_list", "startup_changes", "reports_list", "report_get",
-        "export_battery", "export_apps", "sensors", "sensor_series", "storage",
+        "export_battery", "export_apps", "sensors", "sensor_series", "storage", "storage_series",
     };
 
     /// <summary>Process actions: mutating, and the target must be owned by the caller unless an elevated admin.</summary>
@@ -34,7 +34,7 @@ public static class PipeAuthorization
     {
         "kill", "suspend", "resume", "rules_set", "startup_set", "startup_record", "screen_state",
         // Not changes, but they show file names from every user's folders, so only the signed-in user or an admin.
-        "disk_live", "space_get", "space_scan",
+        "disk_live", "space_get", "space_scan", "storage_statement",
     };
 
     public static IEnumerable<string> AllOps => ReadOnlyOps.Concat(MutatingOps);

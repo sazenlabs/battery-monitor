@@ -16,6 +16,7 @@ public sealed class Collector : BackgroundService
     private readonly BatterySaver _saver;
     private readonly WeeklyReportService? _weekly;
     private readonly HardwareSensors? _sensors;
+    private readonly UsnJournal? _usn;
     private readonly RulesEngine _engine;
     private readonly IConfiguration _config;
     private readonly ILogger<Collector> _log;
@@ -35,7 +36,7 @@ public sealed class Collector : BackgroundService
 
     public Collector(Db db, LiveState live, IConfiguration config, ILogger<Collector> log,
         RulesStore rules, PowerEvents power, BatterySaver saver, IProcessControl processControl, WeeklyReportService? weekly = null,
-        HardwareSensors? sensors = null)
+        HardwareSensors? sensors = null, UsnJournal? usn = null)
     {
         _db = db;
         _live = live;
@@ -45,6 +46,7 @@ public sealed class Collector : BackgroundService
         _saver = saver;
         _weekly = weekly;
         _sensors = sensors;
+        _usn = usn;
         _config = config;
         var seconds = config.GetValue<int>("SampleSeconds", 30);
         if (seconds < 1) seconds = 30;
@@ -253,6 +255,14 @@ public sealed class Collector : BackgroundService
         }
 
         _db.InsertProcesses(attributed);
+
+        // Disk space per drive and the files that changed (from the NTFS change journal); both are cheap reads.
+        try
+        {
+            _db.InsertVolumes(now, StorageHealth.Volumes());
+            if (_usn is not null && _usn.Poll(now) is { Count: > 0 } changes) _db.InsertFileChanges(changes);
+        }
+        catch (Exception ex) { _log.LogWarning(ex, "Saving disk space or file changes failed"); }
 
         if (battery.Percent >= 0)
             _live.Update(battery, attributed, energyElapsed.TotalHours, energy);

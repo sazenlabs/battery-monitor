@@ -195,6 +195,8 @@ public sealed class PipeServer : BackgroundService
                 case "disk_live": return _disk is null ? Unavailable() : Ser(_disk.Snapshot());
                 case "space_get": return _space is null ? Unavailable() : Ser(_space.Get());
                 case "space_scan": return _space is null ? Unavailable() : Ser(_space.Start(req.Path));
+                case "storage_series": return Ser(_db.StorageSeries(From(req), To(req), req.MaxPoints ?? 700));
+                case "storage_statement": return Ser(_db.StorageStatement(From(req), To(req), req.Path, DisplayNames.Resolve));
                 default: return Ser(new ActionResultDto(false, $"Unknown op {req.Op}."));
             }
         }

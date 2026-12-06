@@ -34,6 +34,22 @@ public sealed record SpaceDto(string State, string? Note, string? Drive, DateTim
     long FilesSeen, long BytesSeen, string? Current, long TotalBytes, long FreeBytes,
     IReadOnlyList<SpaceFolderDto> Folders, IReadOnlyList<SpaceFileDto> LargestFiles);
 
+/// <summary>One file's change during one sample, from the NTFS change journal. Kind: created, deleted, changed.
+/// SizeBytes is its size afterwards (null when deleted).</summary>
+public sealed record FileChange(DateTime Utc, string Drive, string Path, long DeltaBytes, long? SizeBytes, int Writes, string Kind);
+
+/// <summary>Used space over time for one drive: points are [utcIso, usedBytes].</summary>
+public sealed record DriveSeriesDto(string Drive, long TotalBytes, IReadOnlyList<object?[]> Points);
+public sealed record StorageSeriesDto(IReadOnlyList<DriveSeriesDto> Drives);
+
+public sealed record DriveChangeDto(string Drive, long TotalBytes, long StartUsed, long EndUsed);
+/// <summary>Bytes an app read and wrote (files and devices, all drives) in the span.</summary>
+public sealed record DiskAppTotalDto(string Key, string Name, long ReadBytes, long WriteBytes);
+/// <summary>A file's net change in the span. Kinds lists what happened (created, changed, deleted).</summary>
+public sealed record FileChangeDto(string Path, string Drive, long DeltaBytes, long? SizeBytes, long Writes, string Kinds, DateTime LastUtc);
+public sealed record StorageStatementDto(DateTime FromUtc, DateTime ToUtc, IReadOnlyList<DriveChangeDto> Drives,
+    IReadOnlyList<DiskAppTotalDto> Apps, IReadOnlyList<FileChangeDto> Files);
+
 public static class StorageMap
 {
     /// <summary>

@@ -84,7 +84,7 @@ function show(v) {
   if (v === 'charging') { loadCharging(!S.ch); }
   if (v === 'startup') { loadStartup(!S.su.data); }
   if (v === 'reports') { loadReports(!S.re.list); }
-  if (v === 'storage') { loadStorage(); }
+  if (v === 'storage') { loadStorage(); setDomain(); if (!loaded.sgChart) loadStorageChart(true); else drawSg(); }
 }
 $$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 
@@ -210,12 +210,17 @@ function setDomain() {
   $('#st-prev').disabled = S.dom[0] < now - 366 * 864e5;
   $$('#st-seg button').forEach(x => x.setAttribute('aria-pressed', x.dataset.r === S.range));
   $('#st-custom').textContent = (S.range === 'custom' ? lenText(S.len) : 'Custom') + ' ▾';
+  $('#sg-next').disabled = $('#sg-now').disabled = isLive();
+  $('#sg-prev').disabled = $('#st-prev').disabled;
+  $$('#sg-seg button').forEach(x => x.setAttribute('aria-pressed', x.dataset.r === S.range));
 }
 const SNAP = () => spanLen() <= 2 * 3600e3 ? 60e3 : spanLen() <= 2 * 864e5 ? 900e3 : 3600e3;
 function setPeriod(range, anchor, len) {
   S.range = range; S.anchor = anchor ?? null; if (len) S.len = len;
-  S.sel = null; S.confirm = null;
-  loadStatement(true);
+  S.sel = null; S.confirm = null; S.sgSel = null;
+  // One period for both tabs: the one on screen loads now, the other when it is shown.
+  if (S.view === 'storage') { loaded.statement = false; setDomain(); loadStorageChart(true); }
+  else { loaded.sgChart = false; loadStatement(true); }
 }
 function stepPeriod(dir) {
   const now = Date.now();
@@ -1193,6 +1198,175 @@ $('#v-storage').addEventListener('click', async e => {
   }
 });
 
+/* ---------- storage over time ---------- */
+// Used space per drive, sampled with the battery (every 30 s), drawn as the change since the start of the period so
+// small growth is visible. Dragging across it itemises the span: drives, apps (bytes read and written) and files
+// (from the NTFS change journal). The period is the Statement's.
+S.sgMode = 'all'; S.sgDrive = null; S.sgSel = null; S.sgSeries = null; S.sgStmt = null;
+const SGH = 210, SGPL = 64, SGPR = 12, SGPT = 12, SGPB = 26;
+let SGW = 900, sgDrag = null, sgMoved = false, sgTok = 0;
+const sgsvg = $('#sgc');
+const sgColors = () => { const c = getComputedStyle(document.documentElement); return ['--ink', '--credit', '--heat', '--debit', '--ink-3'].map(v => c.getPropertyValue(v)); };
+const fmtDelta = b => (b > 0 ? '+' : b < 0 ? '−' : '') + fmtBytes(Math.abs(b));
+async function loadStorageChart(initial) {
+  const tok = ++sgTok;
+  setDomain();
+  $('#sg-title').textContent = periodTitle();
+  try {
+    const [ser] = await Promise.all([call('storage_series', { fromUtc: iso(S.dom[0]), toUtc: iso(spanTo()), maxPoints: 700 })]);
+    if (tok !== sgTok) return;
+    S.sgSeries = (ser.drives || []).map(d => ({ drive: d.drive, total: d.totalBytes, pts: d.points.map(p => ({ t: Date.parse(p[0]), used: p[1] })) }));
+    loaded.sgChart = true;
+    drawSg();
+    await loadSgItems(tok);
+  } catch (e) { if (initial) showError('#sg-error', e, () => loadStorageChart(true)); }
+}
+async function loadSgItems(tok = sgTok) {
+  const [a, b] = S.sgSel || [S.dom[0], spanTo()];
+  try {
+    const st = await call('storage_statement', { fromUtc: iso(a), toUtc: iso(b), drive: S.sgDrive });
+    if (tok !== sgTok) return;
+    S.sgStmt = st;
+    renderSgChange(); sgSelText();
+  } catch (e) { $('#sg-change').innerHTML = `<p class="hint">${esc(errText(e))}</p>`; }
+}
+// The lines to draw: one for all drives together (summed at the same sample times), or one per drive.
+function sgLines() {
+  const ser = S.sgSeries || [];
+  if (S.sgMode === 'drive') return ser.map((d, i) => ({ key: d.drive, pts: d.pts, i }));
+  const m = new Map();
+  for (const d of ser) for (const p of d.pts) { const k = Math.round(p.t / 5000); const e = m.get(k); if (e) { e.used += p.used; e.n++; } else m.set(k, { t: p.t, used: p.used, n: 1 }); }
+  return [{ key: 'All drives', pts: [...m.values()].filter(p => p.n === ser.length).sort((x, y) => x.t - y.t), i: 0 }];
+}
+const sgx = t => SGPL + (SGW - SGPL - SGPR) * (t - S.dom[0]) / (S.dom[1] - S.dom[0]);
+let sgy = v => 0;
+function drawSg() {
+  if (!$('#v-storage').classList.contains('on')) return;
+  SGW = sgsvg.clientWidth || 900;
+  sgsvg.setAttribute('viewBox', `0 0 ${SGW} ${SGH}`);
+  const css = getComputedStyle(document.documentElement), mu = css.getPropertyValue('--ink-3'), hair = css.getPropertyValue('--hair'), cr = css.getPropertyValue('--credit');
+  const cols = sgColors();
+  const lines = sgLines().map(l => ({ ...l, base: l.pts[0]?.used ?? 0 }));
+  $('#sg-keys').innerHTML = S.sgMode === 'drive' ? lines.map(l => `<span class="sgkey"><i class="sw" style="border-top:2px solid ${cols[l.i % cols.length]}"></i>${esc(l.key)}</span>`).join('') : '';
+  let s = '';
+  const all = lines.flatMap(l => l.pts.map(p => p.used - l.base));
+  if (!all.length) {
+    sgsvg.innerHTML = `<text x="${SGW / 2}" y="${SGH / 2}" text-anchor="middle" font-size="13" fill="${mu}">${loaded.sgChart ? 'No disk space readings in this period yet. They are saved every 30 s from now on.' : 'Loading'}</text>`;
+    return;
+  }
+  // y: change since the start of the period, scaled to the largest change (at least 10 MB either way)
+  let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+  const pad = Math.max(10e6, (hi - lo) * .1); lo -= pad; hi += pad;
+  sgy = v => SGPT + (SGH - SGPT - SGPB) * (hi - v) / (hi - lo);
+  const step = [1e6, 2e6, 5e6, 1e7, 2e7, 5e7, 1e8, 2e8, 5e8, 1e9, 2e9, 5e9, 1e10, 2e10, 5e10, 1e11].find(x => (hi - lo) / x <= 6) || 1e11;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step)
+    s += `<line x1="${SGPL}" x2="${SGW - SGPR}" y1="${sgy(v)}" y2="${sgy(v)}" stroke="${hair}"${v === 0 ? ' stroke-width="1.5"' : ''}/><text x="${SGPL - 6}" y="${sgy(v) + 4}" font-size="11" text-anchor="end" fill="${mu}">${v === 0 ? '0' : fmtDelta(v)}</text>`;
+  // x ticks like the Statement
+  const [d0, d1] = S.dom;
+  const st = [10, 15, 30, 60, 120, 180, 240, 360, 720, 1440].map(m => m * 60e3).find(x => (d1 - d0) / x <= 8) || 1440 * 60e3;
+  const m0 = new Date(d0); m0.setHours(0, 0, 0, 0);
+  for (let t = m0.getTime() + Math.ceil((d0 - m0.getTime()) / st) * st; t <= d1; t += st) {
+    const anc = t - d0 < st * .3 ? 'start' : d1 - t < st * .3 ? 'end' : 'middle';
+    const mid = new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0;
+    s += `<text x="${sgx(t)}" y="${SGH - 8}" font-size="11" text-anchor="${anc}" fill="${mu}">${mid && S.range !== 'day' ? dayLabel(t).replace(/ \w+$/, '') : hm(t)}</text>`;
+  }
+  if (S.sgSel) s += `<rect x="${sgx(S.sgSel[0])}" y="${SGPT}" width="${Math.max(1, sgx(S.sgSel[1]) - sgx(S.sgSel[0]))}" height="${SGH - SGPT - SGPB}" fill="var(--sel)" stroke="${cr}" stroke-dasharray="3 3"/>`;
+  const gap = Math.max(10 * 60e3, 4 * (d1 - d0) / 700);
+  for (const l of lines) {
+    const c = cols[l.i % cols.length];
+    let run = [];
+    const flush = () => { if (run.length > 1) s += `<polyline points="${run.join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>`; run = []; };
+    let prev = null;
+    for (const p of l.pts) { if (prev && p.t - prev.t > gap) flush(); run.push(`${sgx(p.t).toFixed(1)},${sgy(p.used - l.base).toFixed(1)}`); prev = p; }
+    flush();
+  }
+  s += '<g id="sg-hov" pointer-events="none"></g>';
+  sgsvg.innerHTML = s;
+  sgsvg.setAttribute('aria-label', `Disk space used, change since ${hm(d0)}. ` + lines.map(l => `${l.key}: ${fmtDelta((l.pts.at(-1)?.used ?? l.base) - l.base)}`).join(', '));
+}
+const sgtAt = e => {
+  const r = sgsvg.getBoundingClientRect();
+  const t = S.dom[0] + ((e.clientX - r.left) * SGW / r.width - SGPL) / (SGW - SGPL - SGPR) * (S.dom[1] - S.dom[0]);
+  const sn = SNAP();
+  return Math.max(S.dom[0], Math.min(S.end, Math.round(t / sn) * sn));
+};
+sgsvg.addEventListener('pointerdown', e => { sgDrag = sgtAt(e); sgMoved = false; sgsvg.setPointerCapture(e.pointerId); });
+sgsvg.addEventListener('pointermove', e => {
+  if (sgDrag === null) { sgHover(e); return; }
+  const t = sgtAt(e);
+  if (Math.abs(t - sgDrag) >= SNAP()) { sgMoved = true; S.sgSel = [Math.min(sgDrag, t), Math.max(sgDrag, t)]; drawSg(); }
+});
+sgsvg.addEventListener('pointerup', () => {
+  if (sgDrag === null) return;
+  sgDrag = null;
+  if (sgMoved) loadSgItems();
+});
+sgsvg.addEventListener('pointerleave', () => { const g = $('#sg-hov'); if (g) g.innerHTML = ''; });
+function sgHover(e) {
+  const g = $('#sg-hov');
+  if (!g) return;
+  const r = sgsvg.getBoundingClientRect(), x = (e.clientX - r.left) * SGW / r.width;
+  if (x < SGPL || x > SGW - SGPR) { g.innerHTML = ''; return; }
+  const t = S.dom[0] + (x - SGPL) / (SGW - SGPL - SGPR) * (S.dom[1] - S.dom[0]);
+  const css = getComputedStyle(document.documentElement), ink = css.getPropertyValue('--ink'), mu = css.getPropertyValue('--ink-3');
+  const parts = [];
+  for (const l of sgLines()) {
+    let near = null;
+    for (const p of l.pts) if (!near || Math.abs(p.t - t) < Math.abs(near.t - t)) near = p;
+    if (near && Math.abs(near.t - t) <= Math.max(120e3, 8 * (S.dom[1] - S.dom[0]) / (SGW - SGPL - SGPR)))
+      parts.push(`${l.key} ${fmtDelta(near.used - l.pts[0].used)} (${fmtBytes(near.used)} used)`);
+  }
+  const label = `${hm(t)} · ${parts.length ? parts.join(' · ') : 'no reading'}`;
+  const tw = label.length * 6.4 + 16, tx = Math.min(Math.max(x + 10, SGPL), SGW - SGPR - tw);
+  g.innerHTML = `<line x1="${x}" x2="${x}" y1="${SGPT}" y2="${SGH - SGPB}" stroke="${mu}" stroke-dasharray="2 3"/>` +
+    `<rect x="${tx}" y="${SGPT + 4}" width="${tw}" height="24" rx="2" fill="var(--paper)" stroke="${ink}"/><text x="${tx + 8}" y="${SGPT + 20}" font-size="12" fill="${ink}">${esc(label)}</text>`;
+}
+function sgSelText() {
+  const st = S.sgStmt; if (!st) return;
+  const [a, b] = S.sgSel || [S.dom[0], S.end];
+  const net = st.drives.reduce((p, d) => p + (d.endUsed - d.startUsed), 0);
+  $('#sg-sel-text').innerHTML = `<b>${S.sgSel ? `${hm(a)} – ${hm(b)}` : 'Whole period'}</b> · all drives ${fmtDelta(net)}` +
+    st.drives.map(d => ` · ${esc(d.drive)} ${fmtDelta(d.endUsed - d.startUsed)}`).join('');
+  $('#sg-sel-reset').hidden = !S.sgSel;
+}
+$('#sg-sel-reset').onclick = () => { S.sgSel = null; drawSg(); loadSgItems(); };
+$$('#sg-mode button').forEach(b => b.onclick = () => {
+  S.sgMode = b.dataset.m;
+  $$('#sg-mode button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  drawSg();
+});
+$('#sg-prev').onclick = () => stepPeriod(-1);
+$('#sg-next').onclick = () => stepPeriod(1);
+$('#sg-now').onclick = () => setPeriod(S.range);
+$$('#sg-seg button').forEach(b => b.onclick = () => setPeriod(b.dataset.r));
+addEventListener('resize', () => { if (S.view === 'storage') drawSg(); });
+function renderSgChange() {
+  const st = S.sgStmt, host = $('#sg-change');
+  if (!st) return;
+  const cls = d => d > 0 ? 'up' : d < 0 ? 'down' : '';
+  const drives = `<div class="tblwrap"><table class="sgt"><thead><tr><th scope="col">Drive</th><th scope="col" class="r">Used at start</th><th scope="col" class="r">Used at end</th><th scope="col" class="r">Change</th><th scope="col" class="r">Free now</th></tr></thead><tbody>` +
+    (st.drives.length ? st.drives.map(d => `<tr><td>${esc(d.drive)}</td><td class="r">${fmtBytes(d.startUsed)}</td><td class="r">${fmtBytes(d.endUsed)}</td><td class="r ${cls(d.endUsed - d.startUsed)}"><b>${fmtDelta(d.endUsed - d.startUsed)}</b></td><td class="r">${fmtBytes(d.totalBytes - d.endUsed)}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="muted">No readings in this span.</td></tr>') + '</tbody></table></div>';
+  const amax = Math.max(...st.apps.map(a => a.writeBytes), 1);
+  const apps = `<h3 class="sub-cap" style="margin-top:var(--s5)">Apps reading and writing</h3><div class="tblwrap"><table class="sgt"><thead><tr><th scope="col">App</th><th scope="col" class="r">Written</th><th scope="col" class="r">Read</th></tr></thead><tbody>` +
+    (st.apps.length ? st.apps.slice(0, 12).map(a => `<tr><td>${esc(a.name)}</td><td class="r"><span class="shbar" style="width:${Math.max(2, a.writeBytes / amax * 80)}px"></span>${fmtBytes(a.writeBytes)}</td><td class="r">${fmtBytes(a.readBytes)}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="muted">No app reads or writes recorded in this span yet.</td></tr>') + '</tbody></table></div>' +
+    '<p class="note">Bytes each app asked Windows to read and write, on all drives together (files and devices; some network traffic can be included). Writing does not always grow a drive: most writes replace data already there.</p>';
+  const chips = `<div class="chips sgdrv" role="group" aria-label="Drive"><button class="chip" aria-pressed="${!S.sgDrive}" data-drv="">All drives</button>` +
+    (S.sgSeries || []).map(d => `<button class="chip" aria-pressed="${S.sgDrive === d.drive}" data-drv="${esc(d.drive)}">${esc(d.drive)}</button>`).join('') + '</div>';
+  const what = k => k.split(',').map(x => ({ created: 'new', deleted: 'deleted', changed: 'changed' }[x] || x)).join(', ');
+  const files = `<h3 class="sub-cap" style="margin-top:var(--s5)">Files that changed</h3>${chips}<div class="tblwrap"><table class="sgt"><thead><tr><th scope="col">File</th><th scope="col" class="r">Change</th><th scope="col" class="r">Size now</th><th scope="col" class="r">Writes</th><th scope="col">What</th><th scope="col" class="r"><span class="sr">Show</span></th></tr></thead><tbody>` +
+    (st.files.length ? st.files.slice(0, 40).map(f => `<tr><td class="path" title="${esc(f.path)}">${esc(shortPath(f.path))}</td><td class="r ${cls(f.deltaBytes)}">${f.deltaBytes ? fmtDelta(f.deltaBytes) : '–'}</td><td class="r">${f.sizeBytes != null ? fmtBytes(f.sizeBytes) : '–'}</td><td class="r">${f.writes || '–'}</td><td class="nw">${what(f.kinds)}</td><td class="r">${f.kinds.includes('deleted') ? '' : `<button class="btn rm" data-open="${esc(f.path)}">Show</button>`}</td></tr>`).join('')
+      : '<tr><td colspan="6" class="muted">No file changes recorded in this span yet. They are read from the drive\'s change journal every 30 s.</td></tr>') + '</tbody></table></div>' +
+    '<p class="note">From each NTFS drive\'s change journal: files that grew or shrank by 64 KB or more, new or deleted files of that size, and files written 20 or more times in 30 s. Change compares sizes, so a file rewritten in place shows writes but little change. The journal does not record which app made a change.</p>';
+  host.innerHTML = '<h2 class="sec">What changed</h2>' + drives + apps + files;
+}
+$('#sg-change').addEventListener('click', async e => {
+  const c = e.target.closest('[data-drv]'), op = e.target.closest('[data-open]');
+  if (c) { S.sgDrive = c.dataset.drv || null; loadSgItems(); return; }
+  if (op) { try { const r = await call('open_path', { path: op.dataset.open }); if (!r.ok) alert(r.message); } catch { } }
+});
+
 /* ---------- sleep ---------- */
 const FLAG_LOSS = 3; // percent lost in one night that is marked in rust
 $$('#sl-seg button').forEach(b => b.onclick = () => {
@@ -1984,6 +2158,7 @@ window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, rea
   setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
   setInterval(sysTick, 2000);
   setInterval(storageTick, 2000);
+  setInterval(() => { if (S.view === 'storage' && isLive() && !S.sgSel && sgDrag === null) loadStorageChart(false); }, 30000);
   if (S.view === 'apps') sysTick();
   setInterval(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
 })();

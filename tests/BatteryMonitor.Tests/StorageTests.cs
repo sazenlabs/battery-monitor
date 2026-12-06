@@ -118,4 +118,65 @@ public class StorageTests : IDisposable
         Assert.Equal(4, app.ChipMwh, 6);
         Assert.Equal(4, app.Children[0].ChipMwh, 6);
     }
+
+    [Fact]
+    public void Journal_classifies_growth_new_deleted_and_temp_files()
+    {
+        Assert.Equal((500L, "changed"), UsnJournal.Classify(UsnJournal.DATA_EXTEND, 1000, 1500));
+        Assert.Equal((-400L, "changed"), UsnJournal.Classify(UsnJournal.DATA_TRUNCATION, 1000, 600));
+        Assert.Equal((2000L, "created"), UsnJournal.Classify(UsnJournal.FILE_CREATE | UsnJournal.DATA_EXTEND, null, 2000));
+        Assert.Equal((-3000L, "deleted"), UsnJournal.Classify(UsnJournal.FILE_DELETE, 3000, null));
+        Assert.Equal((0L, "changed"), UsnJournal.Classify(UsnJournal.FILE_CREATE | UsnJournal.FILE_DELETE, null, null)); // temp file
+        Assert.Equal((0L, "changed"), UsnJournal.Classify(UsnJournal.DATA_OVERWRITE, null, 5000)); // first seen: growth unknown
+    }
+
+    [Fact]
+    public void Journal_keeps_only_big_or_busy_changes()
+    {
+        FileChange C(long d, long? size, int w, string k) => new(T0, @"C:\", @"C:\x", d, size, w, k);
+        Assert.True(UsnJournal.Keep(C(100_000, 200_000, 1, "changed")));
+        Assert.True(UsnJournal.Keep(C(-100_000, 0, 1, "changed")));
+        Assert.True(UsnJournal.Keep(C(0, 10, 25, "changed")));
+        Assert.True(UsnJournal.Keep(C(0, 1_000_000, 1, "created")));
+        Assert.False(UsnJournal.Keep(C(1000, 5000, 2, "changed")));
+        Assert.False(UsnJournal.Keep(C(1000, 1000, 1, "created")));
+    }
+
+    [Fact]
+    public void Storage_series_and_statement_itemise_drives_apps_and_files()
+    {
+        using var db = new Db(Path.Combine(_dir, "s.db"));
+        for (var i = 0; i < 4; i++)
+            db.InsertVolumes(T0.AddSeconds(30 * i), [new VolumeDto(@"C:\", null, "NTFS", 1000_000, 600_000 - i * 10_000), new VolumeDto(@"D:\", null, "NTFS", 500_000, 400_000)]);
+        db.InsertProcesses([P(10, 1) with { ReadBytes = 50, WriteBytes = 7000 }, P(11, 1) with { WriteBytes = 9000 },
+            P(10, 1) with { Utc = T0.AddSeconds(30), WriteBytes = 3000 }]);
+        db.InsertFileChanges([new(T0, @"C:\", @"C:\big.bin", 80_000, 80_000, 3, "created"),
+            new(T0.AddSeconds(30), @"C:\", @"C:\big.bin", 20_000, 100_000, 2, "changed"),
+            new(T0.AddSeconds(30), @"D:\", @"D:\log.txt", -70_000, null, 0, "deleted")]);
+
+        var ser = db.StorageSeries(T0, T0.AddMinutes(5), 700);
+        Assert.Equal(2, ser.Drives.Count);
+        Assert.Equal(4, ser.Drives[0].Points.Count);
+        Assert.Equal(400_000L, ser.Drives[0].Points[0][1]);
+        Assert.Equal(430_000L, ser.Drives[0].Points[3][1]);
+        Assert.Equal(430_000L, Assert.Single(db.StorageSeries(T0, T0.AddMinutes(5), 2).Drives[0].Points)[1]); // thinned: last reading of the bucket
+
+        var st = db.StorageStatement(T0, T0.AddMinutes(5), null, (_, n) => n);
+        var c = st.Drives.Single(d => d.Drive == @"C:\");
+        Assert.Equal(400_000, c.StartUsed);
+        Assert.Equal(430_000, c.EndUsed);
+        Assert.Equal("p10.exe", st.Apps[0].Name); // 10,000 written beats 9,000
+        Assert.Equal(10_000, st.Apps[0].WriteBytes);
+        Assert.Equal(50, st.Apps[0].ReadBytes);
+        var big = st.Files.Single(f => f.Path == @"C:\big.bin");
+        Assert.Equal(100_000, big.DeltaBytes);
+        Assert.Equal(100_000, big.SizeBytes);
+        Assert.Equal(5, big.Writes);
+        Assert.Contains("created", big.Kinds);
+        Assert.Equal(@"C:\big.bin", st.Files[0].Path); // largest change first
+
+        var d = db.StorageStatement(T0, T0.AddMinutes(5), @"D:\", (_, n) => n);
+        Assert.Equal(@"D:\log.txt", Assert.Single(d.Files).Path);
+        Assert.Null(d.Files[0].SizeBytes);
+    }
 }

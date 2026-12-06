@@ -156,6 +156,12 @@ internal sealed class DashboardForm : Form
             case "disk_live":
             case "space_get":
                 return Wrap(id, await _client.CallRawAsync(new PipeRequest(op)));
+            case "storage_series":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest("storage_series",
+                    FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"), MaxPoints: Int(args, "maxPoints"))));
+            case "storage_statement":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest("storage_statement",
+                    FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"), Path: Str(args, "drive"))));
             case "space_scan":
                 return Wrap(id, await _client.CallRawAsync(new PipeRequest("space_scan", Path: Str(args, "path"))));
             case "open_path":

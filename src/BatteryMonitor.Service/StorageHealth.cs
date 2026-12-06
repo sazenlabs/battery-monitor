@@ -51,7 +51,8 @@ public sealed class StorageHealth : IDisposable
         }
     }
 
-    private static List<VolumeDto> Volumes()
+    /// <summary>Used and free space of every ready fixed drive (cheap: one call per drive).</summary>
+    public static List<VolumeDto> Volumes()
     {
         var list = new List<VolumeDto>();
         foreach (var d in DriveInfo.GetDrives())

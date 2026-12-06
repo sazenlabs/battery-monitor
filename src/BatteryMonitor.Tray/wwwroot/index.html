@@ -223,8 +223,28 @@
 
 <section class="view" id="v-storage" aria-labelledby="sg-h">
   <div>
-    <div class="period"><div><h1 id="sg-h">Storage</h1><p class="lbl">What is reading and writing the disk now, and what takes the space</p></div></div>
+    <div class="period">
+      <div><h1 id="sg-h">Storage · <span id="sg-title"></span></h1><p class="lbl">Same period as the Statement. What grew or shrank on each drive, which apps wrote and which files changed.</p></div>
+      <div class="acts">
+        <div class="seg step" role="group" aria-label="Move through time">
+          <button id="sg-prev" aria-label="Earlier period" title="Earlier period">‹</button><button id="sg-next" aria-label="Later period" title="Later period">›</button><button id="sg-now" title="Back to the period that ends now">Now</button>
+        </div>
+        <div class="seg" role="group" aria-label="Period" id="sg-seg">
+          <button aria-pressed="false" data-r="hour">Hour</button><button aria-pressed="true" data-r="day">Day</button><button aria-pressed="false" data-r="week">Week</button>
+        </div>
+      </div>
+    </div>
     <div id="sg-error"></div>
+    <div class="bal-wrap">
+      <div class="bal-legend">
+        <div class="seg" role="group" aria-label="Show" id="sg-mode"><button aria-pressed="true" data-m="all">All drives</button><button aria-pressed="false" data-m="drive">By drive</button></div>
+        <span id="sg-keys"></span>
+        <span class="muted" style="margin-left:auto">Drag across the line to itemise any span</span>
+      </div>
+      <svg id="sgc" class="bal" role="img" aria-label="Disk space used over time"></svg>
+      <div class="sel-info" aria-live="polite"><span id="sg-sel-text"></span> <button class="link" id="sg-sel-reset" hidden>Show the whole period</button></div>
+    </div>
+    <div id="sg-change"><div class="sk" style="width:60%;margin:var(--s4) 0"></div></div>
     <h2 class="sec">Disk activity now</h2>
     <div id="sg-live"><div class="sk" style="width:60%;margin:var(--s4) 0"></div></div>
     <h2 class="sec">What takes the space</h2>

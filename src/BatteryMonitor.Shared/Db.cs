@@ -24,7 +24,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
 
     private static readonly HashSet<string> SampleTables = new(StringComparer.Ordinal)
     {
-        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes", "sensor_samples"
+        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes", "sensor_samples", "volume_samples", "file_changes"
     };
 
     private readonly string _connectionString;
@@ -148,19 +148,38 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 cpu_w      REAL NULL
             );
             CREATE INDEX IF NOT EXISTS ix_sensor_samples_utc ON sensor_samples(utc);
-            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
-            UPDATE meta SET value = '5' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 5;
+            CREATE TABLE IF NOT EXISTS volume_samples (
+                utc   TEXT    NOT NULL,
+                drive TEXT    NOT NULL,
+                total INTEGER NOT NULL,
+                free  INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_volume_samples_utc ON volume_samples(utc);
+            CREATE TABLE IF NOT EXISTS file_changes (
+                utc    TEXT    NOT NULL,
+                drive  TEXT    NOT NULL,
+                path   TEXT    NOT NULL,
+                delta  INTEGER NOT NULL,
+                size   INTEGER NULL,
+                writes INTEGER NOT NULL,
+                kind   TEXT    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_file_changes_utc ON file_changes(utc);
+            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '6');
+            UPDATE meta SET value = '6' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 6;
             """);
-        // v5: estimated CPU chip energy per process (also on AC), from the package power sensor.
-        bool hasChip = false;
+        // v5: estimated CPU chip energy per process (also on AC). v6: bytes read and written per process.
+        var cols = new HashSet<string>(StringComparer.Ordinal);
         using (var info = con.CreateCommand())
         {
             info.Transaction = tx;
             info.CommandText = "PRAGMA table_info(process_samples);";
             using var r = info.ExecuteReader();
-            while (r.Read()) if (r.GetString(1) == "chip_mwh") hasChip = true;
+            while (r.Read()) cols.Add(r.GetString(1));
         }
-        if (!hasChip) Exec(con, tx, "ALTER TABLE process_samples ADD COLUMN chip_mwh REAL NOT NULL DEFAULT 0;");
+        if (!cols.Contains("chip_mwh")) Exec(con, tx, "ALTER TABLE process_samples ADD COLUMN chip_mwh REAL NOT NULL DEFAULT 0;");
+        if (!cols.Contains("read_bytes")) Exec(con, tx, "ALTER TABLE process_samples ADD COLUMN read_bytes INTEGER NOT NULL DEFAULT 0;");
+        if (!cols.Contains("write_bytes")) Exec(con, tx, "ALTER TABLE process_samples ADD COLUMN write_bytes INTEGER NOT NULL DEFAULT 0;");
         tx.Commit();
     }
 
@@ -212,6 +231,129 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         return Sensors.Downsample(list, from, to, maxPoints);
     }
 
+    /// <summary>Saves used/free space of each fixed drive at one moment.</summary>
+    public void InsertVolumes(DateTime utc, IEnumerable<VolumeDto> vols)
+    {
+        using var con = Open();
+        using var tx = con.BeginTransaction();
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO volume_samples(utc, drive, total, free) VALUES ($utc, $d, $t, $f);";
+        var pD = cmd.Parameters.Add("$d", SqliteType.Text);
+        var pT = cmd.Parameters.Add("$t", SqliteType.Integer);
+        var pF = cmd.Parameters.Add("$f", SqliteType.Integer);
+        cmd.Parameters.AddWithValue("$utc", Iso(utc));
+        foreach (var v in vols) { pD.Value = v.Name; pT.Value = v.TotalBytes; pF.Value = v.FreeBytes; cmd.ExecuteNonQuery(); }
+        tx.Commit();
+    }
+
+    /// <summary>Saves file changes seen in the NTFS change journal during one sample.</summary>
+    public void InsertFileChanges(IEnumerable<FileChange> changes)
+    {
+        using var con = Open();
+        using var tx = con.BeginTransaction();
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO file_changes(utc, drive, path, delta, size, writes, kind) VALUES ($utc, $d, $p, $delta, $size, $w, $k);";
+        var pU = cmd.Parameters.Add("$utc", SqliteType.Text);
+        var pD = cmd.Parameters.Add("$d", SqliteType.Text);
+        var pP = cmd.Parameters.Add("$p", SqliteType.Text);
+        var pDe = cmd.Parameters.Add("$delta", SqliteType.Integer);
+        var pS = cmd.Parameters.Add("$size", SqliteType.Integer);
+        var pW = cmd.Parameters.Add("$w", SqliteType.Integer);
+        var pK = cmd.Parameters.Add("$k", SqliteType.Text);
+        foreach (var c in changes)
+        {
+            pU.Value = Iso(c.Utc); pD.Value = c.Drive; pP.Value = c.Path; pDe.Value = c.DeltaBytes;
+            pS.Value = (object?)c.SizeBytes ?? DBNull.Value; pW.Value = c.Writes; pK.Value = c.Kind;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    /// <summary>Used space per drive over [from, to): at most maxPoints per drive (the last reading in each bucket).</summary>
+    public StorageSeriesDto StorageSeries(DateTime from, DateTime to, int maxPoints)
+    {
+        var byDrive = new Dictionary<string, (long Total, List<(DateTime Utc, long Used)> Pts)>(StringComparer.OrdinalIgnoreCase);
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "SELECT utc, drive, total, free FROM volume_samples WHERE utc >= $from AND utc < $to ORDER BY utc;";
+        cmd.Parameters.AddWithValue("$from", Iso(from));
+        cmd.Parameters.AddWithValue("$to", Iso(to));
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var d = r.GetString(1);
+            if (!byDrive.TryGetValue(d, out var e)) byDrive[d] = e = (0, new());
+            e.Pts.Add((Parse(r.GetString(0)), r.GetInt64(2) - r.GetInt64(3)));
+            byDrive[d] = (r.GetInt64(2), e.Pts);
+        }
+        var span = Math.Max(1, (to - from).Ticks / Math.Max(2, maxPoints));
+        return new StorageSeriesDto(byDrive.OrderBy(k => k.Key).Select(k => new DriveSeriesDto(k.Key, k.Value.Total,
+            k.Value.Pts.GroupBy(p => (p.Utc - from).Ticks / span).Select(g => g.Last())
+                .Select(p => new object?[] { p.Utc.ToString("O", CultureInfo.InvariantCulture), p.Used }).ToList())).ToList());
+    }
+
+    /// <summary>
+    /// What changed on the disks in [from, to): used space per drive at the start and end, bytes read and written per
+    /// app (all drives), and the files that grew, shrank, appeared, disappeared or were written most (optionally one drive).
+    /// </summary>
+    public StorageStatementDto StorageStatement(DateTime fromUtc, DateTime toUtc, string? drive, Func<string?, string, string> displayName)
+    {
+        var from = Iso(fromUtc); var to = Iso(toUtc);
+        using var con = Open();
+        var drives = new List<DriveChangeDto>();
+        using (var cmd = con.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT drive, MAX(total),
+                  (SELECT total - free FROM volume_samples v2 WHERE v2.drive = v.drive AND v2.utc >= $from AND v2.utc < $to ORDER BY utc LIMIT 1),
+                  (SELECT total - free FROM volume_samples v3 WHERE v3.drive = v.drive AND v3.utc >= $from AND v3.utc < $to ORDER BY utc DESC LIMIT 1)
+                FROM volume_samples v WHERE utc >= $from AND utc < $to GROUP BY drive ORDER BY drive;
+                """;
+            cmd.Parameters.AddWithValue("$from", from);
+            cmd.Parameters.AddWithValue("$to", to);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) drives.Add(new DriveChangeDto(r.GetString(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3)));
+        }
+        var apps = new List<DiskAppTotalDto>();
+        using (var cmd = con.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT name, MAX(path), SUM(read_bytes), SUM(write_bytes) FROM process_samples
+                WHERE utc >= $from AND utc < $to GROUP BY lower(name)
+                HAVING SUM(read_bytes) + SUM(write_bytes) > 0 ORDER BY SUM(write_bytes) DESC LIMIT 40;
+                """;
+            cmd.Parameters.AddWithValue("$from", from);
+            cmd.Parameters.AddWithValue("$to", to);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var name = r.GetString(0);
+                var path = r.IsDBNull(1) ? null : r.GetString(1);
+                apps.Add(new DiskAppTotalDto(name.ToLowerInvariant(), displayName(path, name), r.GetInt64(2), r.GetInt64(3)));
+            }
+        }
+        var files = new List<FileChangeDto>();
+        using (var cmd = con.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT path, drive, SUM(delta), SUM(writes), MAX(utc), GROUP_CONCAT(DISTINCT kind),
+                  (SELECT size FROM file_changes f2 WHERE f2.path = f.path AND f2.utc >= $from AND f2.utc < $to ORDER BY utc DESC LIMIT 1)
+                FROM file_changes f WHERE utc >= $from AND utc < $to AND ($drive IS NULL OR drive = $drive)
+                GROUP BY path ORDER BY ABS(SUM(delta)) DESC, SUM(writes) DESC LIMIT 100;
+                """;
+            cmd.Parameters.AddWithValue("$from", from);
+            cmd.Parameters.AddWithValue("$to", to);
+            cmd.Parameters.AddWithValue("$drive", (object?)drive ?? DBNull.Value);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                files.Add(new FileChangeDto(r.GetString(0), r.GetString(1), r.GetInt64(2), r.IsDBNull(6) ? null : r.GetInt64(6),
+                    r.GetInt64(3), r.GetString(5), Parse(r.GetString(4))));
+        }
+        return new StorageStatementDto(fromUtc, toUtc, drives, apps, files);
+    }
+
     public void InsertProcesses(IEnumerable<ProcessSample> procs)
     {
         using var con = Open();
@@ -220,8 +362,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO process_samples(utc, pid, parent_pid, name, path, cpu_percent, cpu_ms_delta,
-                                        working_set_bytes, service_names, energy_mwh, chip_mwh)
-            VALUES ($utc, $pid, $ppid, $name, $path, $cpu, $cpuMs, $ws, $svc, $energy, $chip);
+                                        working_set_bytes, service_names, energy_mwh, chip_mwh, read_bytes, write_bytes)
+            VALUES ($utc, $pid, $ppid, $name, $path, $cpu, $cpuMs, $ws, $svc, $energy, $chip, $rb, $wb);
             """;
         var pUtc = cmd.Parameters.Add("$utc", SqliteType.Text);
         var pPid = cmd.Parameters.Add("$pid", SqliteType.Integer);
@@ -234,6 +376,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         var pSvc = cmd.Parameters.Add("$svc", SqliteType.Text);
         var pEnergy = cmd.Parameters.Add("$energy", SqliteType.Real);
         var pChip = cmd.Parameters.Add("$chip", SqliteType.Real);
+        var pRb = cmd.Parameters.Add("$rb", SqliteType.Integer);
+        var pWb = cmd.Parameters.Add("$wb", SqliteType.Integer);
 
         foreach (var p in procs)
         {
@@ -248,6 +392,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
             pSvc.Value = (object?)p.ServiceNames ?? DBNull.Value;
             pEnergy.Value = p.EnergyMwh;
             pChip.Value = p.ChipMwh;
+            pRb.Value = p.ReadBytes;
+            pWb.Value = p.WriteBytes;
             cmd.ExecuteNonQuery();
         }
         tx.Commit();
@@ -382,6 +528,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 DELETE FROM battery_samples WHERE utc < $cutoff;
                 DELETE FROM process_samples WHERE utc < $cutoff;
                 DELETE FROM sensor_samples WHERE utc < $cutoff;
+                DELETE FROM volume_samples WHERE utc < $cutoff;
+                DELETE FROM file_changes WHERE utc < $cutoff;
                 DELETE FROM rollup_hours WHERE hour_utc < $rollupCutoff;
                 DELETE FROM rollup_apps WHERE hour_utc < $rollupCutoff;
                 """;

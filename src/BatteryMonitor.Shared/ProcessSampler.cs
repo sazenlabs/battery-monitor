@@ -23,6 +23,7 @@ public sealed class ProcessSampler
 
     // (pid, creation time ticks) -> total CPU ms at last sample.
     private Dictionary<(int Pid, long Created), long> _prevCpuMs = new();
+    private Dictionary<(int Pid, long Created), (ulong R, ulong W)> _prevIo = new();
     private DateTime? _lastUtc;
 
     public IReadOnlyList<ProcessSample> Sample(DateTime utc)
@@ -31,6 +32,7 @@ public sealed class ProcessSampler
         var snapshot = Snapshot();
         double wallMs = _lastUtc is { } last ? (utc - last).TotalMilliseconds : 0;
         var nextPrev = new Dictionary<(int Pid, long Created), long>(snapshot.Count);
+        var nextIo = new Dictionary<(int Pid, long Created), (ulong R, ulong W)>(snapshot.Count);
         var cores = Environment.ProcessorCount;
         uint consoleSession = WTSGetActiveConsoleSessionId();
         var result = new List<ProcessSample>(snapshot.Count);
@@ -44,6 +46,7 @@ public sealed class ProcessSampler
                 long cpuDelta = 0;
                 long workingSet = 0;
                 long created = 0;
+                long readDelta = 0, writeDelta = 0;
                 bool elevated = pid <= 4; // Idle and System
 
                 var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
@@ -61,6 +64,18 @@ public sealed class ProcessSampler
                         path = QueryPath(h);
                         elevated |= IsElevated(h, pid, consoleSession);
                         workingSet = QueryWorkingSet(h, pid);
+
+                        // Bytes read and written by the process (files and devices) since the last sample.
+                        if (created != 0 && GetProcessIoCounters(h, out var io))
+                        {
+                            var ioKey = (pid, created);
+                            nextIo[ioKey] = (io.ReadTransferCount, io.WriteTransferCount);
+                            if (_prevIo.TryGetValue(ioKey, out var pio))
+                            {
+                                readDelta = io.ReadTransferCount >= pio.R ? (long)(io.ReadTransferCount - pio.R) : 0;
+                                writeDelta = io.WriteTransferCount >= pio.W ? (long)(io.WriteTransferCount - pio.W) : 0;
+                            }
+                        }
 
                         if (cpuMs >= 0)
                         {
@@ -85,7 +100,7 @@ public sealed class ProcessSampler
 
                 services.TryGetValue(pid, out var svc);
                 result.Add(new ProcessSample(utc, pid, ppid, name, path, cpuPercent, cpuDelta,
-                    workingSet, svc, 0, elevated));
+                    workingSet, svc, 0, elevated, 0, readDelta, writeDelta));
             }
             catch
             {
@@ -94,6 +109,7 @@ public sealed class ProcessSampler
         }
 
         _prevCpuMs = nextPrev;
+        _prevIo = nextIo;
         _lastUtc = utc;
         return result;
     }
@@ -293,6 +309,16 @@ public sealed class ProcessSampler
         public IntPtr lpDisplayName;
         public SERVICE_STATUS_PROCESS ServiceStatusProcess;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS counters);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
