@@ -159,10 +159,11 @@ const alertTitle = a => {
     case 'unusual': return /^Draining [\d.]+× your usual/.exec(a.message)?.[0] ?? 'Unusual battery drain';
     case 'charging_habit': return 'Charging habit';
     case 'weekly': return 'Weekly battery report';
+    case 'heat': return 'CPU running hot';
     default: return 'Battery Monitor';
   }
 };
-const alertHot = k => ['stuck', 'drain', 'unusual', 'battery_low', 'unexpected_wake', 'autokill'].includes(k);
+const alertHot = k => ['stuck', 'drain', 'unusual', 'battery_low', 'unexpected_wake', 'autokill', 'heat'].includes(k);
 /* Repeats of the same kind and name within 24 h become one entry: the latest alert plus a count. */
 function collapseAlerts(list) {
   const out = [], seen = new Map();
@@ -282,7 +283,7 @@ async function loadStatement(initial) {
     clearError('#st-error');
   } catch (e) {
     if (tok !== loadToken) return;
-    S.series = []; S.stmt = null;
+    S.series = []; S.stmt = null; S.temps = [];
     drawBal();
     $('#stmt-body').innerHTML = '';
     $('#span-box').innerHTML = '<div class="hint">No data.</div>';
@@ -321,8 +322,11 @@ function updateTitle() {
   const low = !!st && st.periodSeconds >= 300 && st.recordedSeconds < 0.9 * st.periodSeconds;
   const cn = $('#cov-note'); cn.hidden = !low;
   cn.textContent = low ? "The monitor wasn't running for part of this period, so the totals are low." : '';
-  $('#sel-text').innerHTML = whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
-    : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`;
+  let hot = null;
+  for (const p of S.temps || []) if (p.c != null && p.t >= a && p.t <= b && (!hot || p.c > hot.c)) hot = p;
+  const cpuTxt = hot ? ` · CPU up to ${hot.c.toFixed(2)} °C at ${hm(hot.t)}` : '';
+  $('#sel-text').innerHTML = (whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
+    : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`) + cpuTxt;
 }
 function periodTitle() {
   const [a, b] = S.dom;
@@ -382,7 +386,12 @@ function renderFastNote() {
 const fastAt = t => S.fast.find(r => r.a <= t && t <= r.b);
 
 /* balance line */
-const BH = 210, PADL = 34, PADR = 12, PADT = 12, PADB = 26;
+const BH = 210, PADL = 34, PADT = 12, PADB = 26;
+let PADR = 12; // wider when the CPU temperature axis is drawn on the right
+/* CPU temperature line: its own scale on the right, TMIN–TMAX °C */
+const TMIN = 30, TMAX = 110;
+const ty = c => PADT + (BH - PADT - PADB) * (TMAX - Math.min(TMAX, Math.max(TMIN, c))) / (TMAX - TMIN);
+const hasTemps = () => (S.temps || []).some(p => p.c != null);
 let BW = 900;
 const bsvg = $('#bal');
 const bx = t => PADL + (BW - PADL - PADR) * (t - S.dom[0]) / (S.dom[1] - S.dom[0]);
@@ -390,6 +399,8 @@ const by = p => PADT + (BH - PADT - PADB) * (100 - p) / 100;
 function drawBal() {
   if (!$('#v-statement').classList.contains('on')) return;
   BW = bsvg.clientWidth || 900;
+  PADR = hasTemps() ? 44 : 12;
+  $('#lg-heat').hidden = !hasTemps();
   bsvg.setAttribute('viewBox', `0 0 ${BW} ${BH}`);
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue('--ink'), cr = css.getPropertyValue('--credit'), db = css.getPropertyValue('--debit'),
@@ -444,6 +455,21 @@ function drawBal() {
   }
   // line segments: thick green on AC, ink while draining, red in a fast drain; break across long gaps with no sleep
   const gap = Math.max(10 * 60e3, 4 * (d1 - d0) / 700);
+  // CPU temperature behind the battery line, with its °C axis on the right; broken where readings stop (asleep, no driver)
+  if (hasTemps()) {
+    const heat = css.getPropertyValue('--heat');
+    for (const c of [40, 60, 80, 100]) s += `<text x="${BW - PADR + 6}" y="${ty(c) + 4}" font-size="11" fill="${heat}">${c}°</text>`;
+    let run = [];
+    const flush = () => { if (run.length > 1) s += `<polyline points="${run.join(' ')}" fill="none" stroke="${heat}" stroke-width="1.5" stroke-linejoin="round" opacity=".9"/>`; run = []; };
+    let prevT = null;
+    for (const p of S.temps) {
+      if (p.c == null || p.t < d0 || p.t > d1) { flush(); prevT = null; continue; }
+      if (prevT != null && p.t - prevT > gap) flush();
+      run.push(`${bx(p.t).toFixed(1)},${ty(p.c).toFixed(1)}`);
+      prevT = p.t;
+    }
+    flush();
+  }
   let jumpEnd = -1;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
@@ -524,7 +550,7 @@ function hoverAt(e) {
     const fa = fr && S.fastApps[fr.key];
     let cpu = null;
     for (const p of S.temps || []) if (!cpu || Math.abs(p.t - near.t) < Math.abs(cpu.t - near.t)) cpu = p;
-    const cpuTxt = cpu && Math.abs(cpu.t - near.t) <= 120e3 && cpu.c != null ? ` · CPU ${Math.round(cpu.c)} °C${cpu.w != null ? ' ' + cpu.w.toFixed(0) + ' W' : ''}` : '';
+    const cpuTxt = cpu && Math.abs(cpu.t - near.t) <= 120e3 && cpu.c != null ? ` · CPU ${cpu.c.toFixed(2)} °C${cpu.w != null ? ' ' + cpu.w.toFixed(1) + ' W' : ''}` : '';
     label = `${hm(near.t)} · ${near.pct}%${draw ? ' · ' + draw : ''}${cpuTxt}${fr ? ' · fast drain' + (fa?.length ? ': ' + fa.slice(0, 2).join(', ') : '') : ''}`;
     px = bx(near.t); py = by(near.pct);
   } else if (sl) label = `Asleep ${hm(sl.a)} – ${hm(sl.b)} · −${Math.max(0, sl.lost)}%`;
@@ -970,7 +996,7 @@ function sensorsHtml(d, metric) {
     const why = s?.state === 'no_driver'
       ? `${esc(s.note)} <button class="link" id="get-pawnio">Get PawnIO from its official site</button> and install it; readings appear here within a minute.`
       : s?.note ? esc(s.note) : d.tempNote ? esc(d.tempNote) : '';
-    return `<div class="row"><span>CPU temperature</span><span class="v">${d.tempC != null ? d.tempC.toFixed(0) + ' °C' : s ? 'not available' : '…'}</span></div>` +
+    return `<div class="row"><span>CPU temperature</span><span class="v">${d.tempC != null ? d.tempC.toFixed(2) + ' °C' : s ? 'not available' : '…'}</span></div>` +
       (why ? `<div class="hint">${why}</div>` : '');
   }
   const hot = Math.max(...h.temp.filter(v => v > 0), s.tempC ?? 0);
@@ -978,7 +1004,7 @@ function sensorsHtml(d, metric) {
   const cores = s.cores.length ? `<table class="cores"><thead><tr><th>Core</th><th class="r">Clock</th><th class="r">Effective</th><th class="r">Power</th></tr></thead><tbody>` +
     s.cores.map(c => `<tr><td>#${c.n}</td><td class="r">${ghz(c.clockMhz)}</td><td class="r">${ghz(c.effectiveMhz)}</td><td class="r">${c.powerW != null ? c.powerW.toFixed(1) + ' W' : '–'}</td></tr>`).join('') +
     `</tbody></table>` : '';
-  return metric('CPU temperature', s.tempC != null ? s.tempC.toFixed(0) + ' °C' : '–', `hottest in the last 2 min ${hot.toFixed(0)} °C${word}`, h.temp, 105) +
+  return metric('CPU temperature', s.tempC != null ? s.tempC.toFixed(2) + ' °C' : '–', `hottest in the last 2 min ${hot.toFixed(2)} °C${word}`, h.temp, 105) +
     metric('CPU power', s.packageW != null ? s.packageW.toFixed(1) + ' W' : '–',
       `whole chip · clock ${ghz(s.avgClockMhz)} set, ${ghz(s.avgEffectiveMhz)} effective (the average over idle moments)`, h.pkg) +
     cores;
@@ -1161,9 +1187,12 @@ function renderRules() {
       ${row('Tell me when charging reaches', numIn('highChargePct', 'High charge percent'), 'highChargePct', '%')}
       ${row('Tell me when battery falls to', numIn('lowBatteryPct', 'Low battery percent'), 'lowBatteryPct', '%')}
       ${row('Daily summary at', `<input class="${ruBad('dailySummaryTime').trim()}" data-p="dailySummaryTime" data-t="text" value="${esc(d.dailySummaryTime)}" aria-label="Summary time, 24 hour" placeholder="21:00">`, 'dailySummaryTime', '')}
+      <tr><td>Tell me when the CPU runs hot</td><td class="r"><span class="field">${sw('alertOnHeat', 'Alert on CPU heat')}<span class="u"></span></span></td></tr>
+      ${row('CPU counts as hot at', numIn('heatAlertC', 'CPU heat limit in degrees Celsius'), 'heatAlertC', '°C')}
+      ${row('for at least', numIn('heatMinutes', 'Minutes above the heat limit'), 'heatMinutes', 'min')}
       <tr><td>Unexpected wake (timer, network, or unknown source with the screen left off)</td><td class="r"><span class="field">${sw('alertOnUnexpectedWake', 'Alert on unexpected wake')}<span class="u"></span></span></td></tr>
     </tbody></table>
-    <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
+    <p class="note">Drain is measured over the last 15 minutes on battery. Unusual drain compares the last 30 minutes with the median for this hour of the week over the last 4 weeks, so it needs a few weeks of history first. The CPU heat alert needs every reading in that time at or above the limit, and the PawnIO driver for the temperature. Alerts raised by these rules are listed on the right, and reach the tray unless alerts are paused.</p>`;
 
   const sv = S.ru.saver, hist = [...(S.ruAlerts || [])].sort((a, b) => b.utc.localeCompare(a.utc)).slice(0, 10);
   $('#ru-aside').innerHTML = `

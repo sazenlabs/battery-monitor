@@ -235,11 +235,13 @@ public sealed class Collector : BackgroundService
         _db.InsertProcesses(attributed);
 
         // CPU temperature and package power, when the PawnIO driver is there. Never lets a sensor problem stop the sample.
+        double? cpuTemp = null;
         if (_sensors is not null)
         {
             try
             {
                 var s = _sensors.Read();
+                cpuTemp = s.TempC;
                 if (s.TempC is not null || s.PackageW is not null) _db.InsertSensor(now, s.TempC, s.PackageW);
             }
             catch (Exception ex) { _log.LogWarning(ex, "Saving CPU sensors failed"); }
@@ -252,7 +254,7 @@ public sealed class Collector : BackgroundService
         {
             var alerts = new List<AlertDto>();
             if (_saver.Update(now, prevOnAc, battery.OnAc, _cfg, attributed) is { } saverAlert) alerts.Add(saverAlert);
-            alerts.AddRange(_engine.Evaluate(now, battery, attributed));
+            alerts.AddRange(_engine.Evaluate(now, battery, attributed, cpuTemp));
             foreach (var alert in alerts)
             {
                 _db.InsertAlert(alert);

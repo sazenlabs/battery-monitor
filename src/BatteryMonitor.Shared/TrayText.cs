@@ -99,10 +99,11 @@ public static class TrayText
             }
             case "charging_habit": return "Charging habit";
             case "weekly": return "Weekly battery report";
+            case "heat": return "CPU running hot";
             default: return "Battery Monitor";
         }
     }
 
     /// <summary>True for alerts that deserve the warning icon.</summary>
-    public static bool IsWarning(string kind) => kind is "stuck" or "drain" or "unusual" or "battery_low" or "unexpected_wake" or "autokill";
+    public static bool IsWarning(string kind) => kind is "stuck" or "drain" or "unusual" or "battery_low" or "unexpected_wake" or "autokill" or "heat";
 }

@@ -52,6 +52,7 @@ public sealed class RulesEngine
 
     private RulesConfig _cfg;
     private StuckRule _stuck;
+    private HeatRule _heat;
     private readonly Dictionary<AutoKillRule, StuckRule> _kills = new(new AutoKillComparer());
 
     private bool _started;
@@ -73,8 +74,11 @@ public sealed class RulesEngine
         _tz = tz ?? TimeZoneInfo.Local;
         _cfg = cfg;
         _stuck = NewStuck(cfg);
+        _heat = NewHeat(cfg);
         SyncKills(cfg);
     }
+
+    private HeatRule NewHeat(RulesConfig c) => new(c.HeatAlertC, TimeSpan.FromMinutes(c.HeatMinutes), _interval);
 
     private StuckRule NewStuck(RulesConfig c) =>
         new(c.StuckCpuPercent, TimeSpan.FromMinutes(c.StuckMinutes), _interval);
@@ -84,6 +88,8 @@ public sealed class RulesEngine
     {
         if (cfg.StuckCpuPercent != _cfg.StuckCpuPercent || cfg.StuckMinutes != _cfg.StuckMinutes)
             _stuck = NewStuck(cfg);
+        if (cfg.HeatAlertC != _cfg.HeatAlertC || cfg.HeatMinutes != _cfg.HeatMinutes)
+            _heat = NewHeat(cfg);
         _cfg = cfg;
         SyncKills(cfg);
     }
@@ -98,7 +104,7 @@ public sealed class RulesEngine
                 _kills[r] = new StuckRule(r.CpuPercent, TimeSpan.FromMinutes(r.Minutes), _interval, TimeSpan.FromMinutes(5));
     }
 
-    public List<AlertDto> Evaluate(DateTime utc, BatterySample battery, IReadOnlyList<ProcessSample> procs)
+    public List<AlertDto> Evaluate(DateTime utc, BatterySample battery, IReadOnlyList<ProcessSample> procs, double? cpuTempC = null)
     {
         var alerts = new List<AlertDto>();
         bool first = !_started;
@@ -119,6 +125,9 @@ public sealed class RulesEngine
                     $"{h.Name} (PID {h.Pid}) has averaged {h.AvgCpu:0}% CPU for {_cfg.StuckMinutes:0.#} min."));
             AutoKill(utc, battery, procs, alerts);
         }
+
+        // Heat history is kept while the alert is off, so turning it on uses the readings already seen.
+        if (_heat.Evaluate(utc, cpuTempC, procs) is { } heat && _cfg.AlertOnHeat) alerts.Add(heat);
 
         Summary(utc, alerts);
         return alerts;

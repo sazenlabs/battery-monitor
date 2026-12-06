@@ -34,6 +34,10 @@ public sealed class RulesConfig
     public bool AlertOnUnusualDrain { get; set; } = true;
     public double StuckCpuPercent { get; set; } = 15;
     public double StuckMinutes { get; set; } = 5;
+    /// <summary>CPU heat alert (needs the PawnIO driver for the temperature): at or above HeatAlertC for HeatMinutes.</summary>
+    public bool AlertOnHeat { get; set; } = true;
+    public double HeatAlertC { get; set; } = 90;
+    public double HeatMinutes { get; set; } = 5;
     public List<AutoKillRule> AutoKill { get; set; } = new();
     public BatterySaverConfig BatterySaver { get; set; } = new();
     public List<string> ExtraProtected { get; set; } = new();
@@ -75,6 +79,9 @@ public sealed class RulesConfig
             AlertOnUnusualDrain = AlertOnUnusualDrain,
             StuckCpuPercent = Math.Round(Clamp(StuckCpuPercent, 1, 100, 15), 1),
             StuckMinutes = Math.Round(Clamp(StuckMinutes, 1, 240, 5), 1),
+            AlertOnHeat = AlertOnHeat,
+            HeatAlertC = Math.Round(Clamp(HeatAlertC, 50, 110, 90), 1),
+            HeatMinutes = Math.Round(Clamp(HeatMinutes, 1, 60, 5), 1),
             ProtectedVersion = 1,
         };
 
