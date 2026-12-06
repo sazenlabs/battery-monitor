@@ -91,8 +91,10 @@ $$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 /* ---------- live status (top bar, Balance now, Notices) ---------- */
 async function refreshLive() {
   try {
-    const [st, al] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) })]);
-    S.status = st; S.alerts = al || [];
+    const [st, al, sens] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) }),
+      call('sensors').catch(() => null)]);
+    S.status = st; S.alerts = al || []; S.nowSens = sens;
+    if (!S.rules) S.rules = await call('rules_get').catch(() => null);
     renderLive(null);
   } catch (e) {
     S.status = null;
@@ -139,6 +141,15 @@ function renderLive(err) {
       : state === 'charging' && sp.targetPct < 100 ? `<p class="hint" style="margin-top:6px">Charging stops at ${sp.targetPct}% (charge limit). It slows down near the top, so the last few percent take longer.</p>`
       : '';
     $('#now-cap').textContent = st.remainingMwh != null && st.fullMwh ? `${(st.remainingMwh / 1000).toFixed(1)} of ${(st.fullMwh / 1000).toFixed(1)} Wh` : '–';
+    // CPU temperature (needs PawnIO; the row stays hidden without a reading). Red from the heat alert's limit.
+    const sn = S.nowSens, tc = sn?.state === 'ok' ? sn.tempC : null;
+    $('#now-temp-row').hidden = tc == null;
+    if (tc != null) {
+      const hotAt = S.rules?.heatAlertC ?? 90;
+      $('#now-temp').innerHTML = `<span${tc >= hotAt ? ' style="color:var(--debit-ink)"' : ''}>${tc.toFixed(2)} °C</span>` +
+        (sn.packageW != null ? ` <span class="hint nw">${sn.packageW.toFixed(1)}&nbsp;W</span>` : '');
+      $('#now-temp-row').title = `CPU package temperature and power, updated with the status. The heat alert counts ${hotAt} °C as hot.`;
+    }
     const wi = (st.whatIf || []).filter(w => w.gainMinutes >= 1).slice(0, 3);
     $('#now-whatif').innerHTML = st.onAc ? '' : wi.length
       ? wi.map(w => `<div class="row"><span>Closing ${esc(friendly(w.name))} <span class="hint nw">${w.watts.toFixed(1)}&nbsp;W</span></span><span class="v cr">adds ${fmtGain(w.gainMinutes)}</span></div>`).join('')
@@ -850,6 +861,7 @@ async function setProtected(exe, on, flashKey) {
     if (on && i < 0) list.push(n + '.exe');
     if (!on && i >= 0) list.splice(i, 1);
     const res = await call('rules_set', { rules: cfg });
+    S.rules = null; // Balance now re-reads the heat limit
     if (!res.ok) {
       const inRule = res.errors.some(e => /^(autoKill|batterySaver)/.test(e.field));
       flash(flashKey, inRule ? 'It is in an auto-kill or battery-saver rule. Remove it there in Rules first.' : res.errors.map(e => e.message).join(' '), true);
@@ -1458,6 +1470,7 @@ async function loadRules(initial) {
   if (initial) clearError('#ru-error');
   try {
     const [r, al] = await Promise.all([call('rules_get'), call('alerts', { sinceUtc: iso(Date.now() - 7 * 86400e3) })]);
+    S.rules = r;
     S.ruAlerts = al || [];
     const keep = S.ru && ruDirty();
     setProtSets(r);
@@ -1682,6 +1695,7 @@ $('#ru-save').onclick = async () => {
   const btn = $('#ru-save'); btn.disabled = true; $('#ru-msg').textContent = 'Saving';
   try {
     const r = await call('rules_set', { rules: S.ru.draft });
+    S.rules = null;
     if (r.ok) {
       S.ru.saved = r.config; S.ru.draft = clone(r.config); S.ru.errors = {};
       clearError('#ru-error'); $('#ru-msg').textContent = 'Saved. In effect now.';
