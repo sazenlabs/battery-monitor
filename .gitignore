@@ -9,6 +9,7 @@ LOG.md
 LOG.backup-*.md
 LAPTOP-NOTES.md
 CLAUDE.md
+audit/
 .devrun.log
 .impeccable/
 .vs/
