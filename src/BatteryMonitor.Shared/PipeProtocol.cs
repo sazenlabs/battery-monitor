@@ -35,7 +35,7 @@ public sealed record PipeRequest(string Op, int? N = null, int? Pid = null, Date
 
 public sealed record StatusDto(
     int Percent, bool OnAc, int? RateMw, int? RemainingMwh, int? FullMwh,
-    double? TimeLeftMinutes, DateTime UpdatedUtc, List<WhatIfDto>? WhatIf = null);
+    double? TimeLeftMinutes, DateTime UpdatedUtc, List<WhatIfDto>? WhatIf = null, LiveSpeedDto? Speed = null);
 
 /// <summary>PowerMw is an ESTIMATE: the process's share of the current battery rate.</summary>
 public sealed record TopProcessDto(

@@ -16,17 +16,32 @@ public static class TrayText
         return h > 0 ? $"~{h} h {mm} m" : $"~{mm} m";
     }
 
-    /// <summary>"53% · −9.4 W · ~2 h 55 m". Charging or unknown rate shows only what is known.</summary>
+    /// <summary>
+    /// "53% · −9.4 W · ~2 h 55 m". On the charger: "60% · +33.0 W · 90% in ~1 h 5 m", "89% · 0.0 W · charging paused at limit",
+    /// "full" or "charger too weak". Unknown rate shows only what is known.
+    /// </summary>
     public static string Summary(StatusDto? s)
     {
         if (s is null) return ServiceDown;
         var parts = new List<string> { s.Percent >= 0 ? $"{s.Percent}%" : "?%" };
-        if (s.RateMw is int rate)
+        if ((s.Speed?.SpeedMw ?? s.RateMw) is int rate)
         {
             string sign = rate < 0 ? "−" : rate > 0 ? "+" : "";
             parts.Add($"{sign}{Math.Abs(rate) / 1000.0:0.0} W");
         }
-        if (s.OnAc) parts.Add("on AC");
+        if (s.OnAc)
+        {
+            var sp = s.Speed;
+            switch (sp?.State)
+            {
+                case "charging" when sp.MinutesToTarget is double m && sp.TargetPct is int tg:
+                    parts.Add($"{tg}% in {TimeLeft(m)}"); break;
+                case "held": parts.Add("charging paused at limit"); break;
+                case "full": parts.Add("full"); break;
+                case "weak_charger": parts.Add("charger too weak"); break;
+                default: parts.Add("on AC"); break;
+            }
+        }
         else if (TimeLeft(s.TimeLeftMinutes) is { Length: > 0 } t) parts.Add(t);
         return string.Join(" · ", parts);
     }

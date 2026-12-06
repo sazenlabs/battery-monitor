@@ -22,11 +22,13 @@ public sealed record ChargeSessionDto(DateTime PluggedInUtc, int FromPct, int To
 /// <summary>
 /// Charging habits over Days days. Histogram holds hours per 10% band (0-9, 10-19, ... 90-100). When the period reaches
 /// back past the raw samples, ApproxBeforeUtc says where the hourly summaries take over (sessions are not listed before it).
+/// AvgDischargeMw is the average draw while awake on battery; ChargeLimitPct the level where charging stops on the charger
+/// (see ChargeSpeed.LearnLimit); HoursHeld the time spent paused there. All three come from raw samples only.
 /// </summary>
 public sealed record ChargingDto(int Days, DateTime FromUtc, DateTime ToUtc, double DataHours, double HoursAt95,
     double HoursAt95PerWeek, int DeepDrains, int SessionCount, List<ChargeSessionDto> Sessions,
     int? UsualLowPct, int? UsualHighPct, double? AvgChargeMw, double? MinutesTo90, List<double> Histogram,
-    bool Recommend, DateTime? ApproxBeforeUtc);
+    bool Recommend, DateTime? ApproxBeforeUtc, double? AvgDischargeMw = null, int? ChargeLimitPct = null, double HoursHeld = 0);
 
 /// <summary>Screen on, screen off while awake, and asleep. Known is false until screen events have been recorded.</summary>
 public sealed record ScreenSplitDto(bool Known, double OnSeconds, double OnMwh, double OffAwakeSeconds, double OffAwakeMwh,

@@ -139,7 +139,7 @@ aside{display:flex;flex-direction:column;gap:var(--s5)}
 .row{display:flex;justify-content:space-between;gap:var(--s3);font-size:var(--t-sm);padding:6px 0;border-bottom:1px dotted var(--leader)}
 .row:last-child{border-bottom:0}
 .row .v{font-weight:600;white-space:nowrap}
-.row .v.cr{color:var(--credit)}
+.row .v.cr,.row .v .cr{color:var(--credit)}
 .row .v.db{color:var(--debit-ink)}
 .notice{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:8px 0;border-bottom:1px dotted var(--leader);font-size:var(--t-sm)}
 .notice:last-child{border-bottom:0}

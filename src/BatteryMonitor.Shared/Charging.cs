@@ -129,7 +129,8 @@ public static class ChargingAnalyzer
             sessions.Count, sessions.Take(30).ToList(), low, high,
             chargeHours > 0 ? Math.Round(chargeMwhSum / chargeHours, 0) : null,
             to90.Count > 0 ? Math.Round(to90.Average(), 1) : null,
-            hist.Select(h => Math.Round(h, 2)).ToList(), perWeek >= RecommendHoursPerWeek, approx);
+            hist.Select(h => Math.Round(h, 2)).ToList(), perWeek >= RecommendHoursPerWeek, approx,
+            ChargeSpeed.AvgDischargeMw(rows), ChargeSpeed.LearnLimit(rows), ChargeSpeed.HoursHeld(rows));
     }
 
     /// <summary>

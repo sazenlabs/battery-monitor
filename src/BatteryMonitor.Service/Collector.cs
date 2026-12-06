@@ -126,6 +126,8 @@ public sealed class Collector : BackgroundService
                 }
             }
             catch (Exception ex) { _log.LogError(ex, "Charging reminder failed"); }
+            try { _live.ChargeLimitPct = ChargeSpeed.LearnLimit(_db.ChargeRows(now.AddDays(-30), now.AddMinutes(1))); }
+            catch (Exception ex) { _log.LogError(ex, "Charge limit lookup failed"); }
             try
             {
                 if (_weekly?.Tick(now) is { } weekly)

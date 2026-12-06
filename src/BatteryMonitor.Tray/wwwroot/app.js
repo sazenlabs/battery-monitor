@@ -106,7 +106,7 @@ function renderLive(err) {
     live.title = errText(err);
     $('#now-pct').textContent = '–'; $('#now-state').textContent = 'no data';
     $('#now-gauge').style.inset = '0 100% 0 0';
-    $('#now-draw').textContent = '–'; $('#now-left').textContent = '–'; $('#now-cap').textContent = '–'; $('#now-whatif').innerHTML = '';
+    $('#now-draw').textContent = '–'; $('#now-left').textContent = '–'; $('#now-left-k').textContent = 'Time left at this rate'; $('#now-limit').innerHTML = ''; $('#now-cap').textContent = '–'; $('#now-whatif').innerHTML = '';
     $('#notices').innerHTML = `<div class="notice"><svg class="i"><use href="#i-warn"/></svg><div><b>Service not running</b><p>Notices appear when the service is running.</p></div></div>`;
     return;
   }
@@ -118,11 +118,25 @@ function renderLive(err) {
 
   if (st) {
     $('#now-pct').textContent = st.percent >= 0 ? st.percent + '%' : '?%';
-    const charging = st.onAc && (st.rateMw ?? 0) > 0;
-    $('#now-state').textContent = st.onAc ? (charging ? 'charging' : 'on AC') : 'on battery';
+    const sp = st.speed || {}, state = sp.state || (st.onAc ? ((st.rateMw ?? 0) > 0 ? 'charging' : 'on AC') : 'discharging');
+    const lim = sp.limitPct;
+    $('#now-state').textContent = { charging: 'charging', held: 'charging paused', full: 'full', weak_charger: 'on charger, still dropping', discharging: 'on battery' }[state] || (st.onAc ? 'on AC' : 'on battery');
     $('#now-gauge').style.inset = `0 ${100 - Math.max(0, st.percent)}% 0 0`;
-    $('#now-draw').textContent = st.rateMw == null ? '–' : (st.rateMw < 0 ? '−' : st.rateMw > 0 ? '+' : '') + fmtW(st.rateMw);
-    $('#now-left').textContent = st.timeLeftMinutes != null ? fmtLeft(st.timeLeftMinutes) : (st.onAc ? 'on AC' : '–');
+    const mw = sp.speedMw ?? st.rateMw;
+    $('#now-draw').innerHTML = mw == null ? '–' : `<span class="${mw > 0 ? 'cr' : ''}">${mw < 0 ? '−' : mw > 0 ? '+' : ''}${fmtW(mw)}</span>` +
+      (sp.pctPerHour != null && mw !== 0 ? ` <span class="hint nw">${sp.pctPerHour > 0 ? '+' : '−'}${Math.abs(sp.pctPerHour).toFixed(0)}&nbsp;%/h</span>` : '');
+    let lk = 'Time left at this rate', lv = st.timeLeftMinutes != null ? fmtLeft(st.timeLeftMinutes) : (st.onAc ? 'on AC' : '–');
+    if (state === 'charging') { lk = sp.targetPct && sp.targetPct < 100 ? `To ${sp.targetPct}% (charge limit)` : 'To full'; lv = sp.minutesToTarget != null ? fmtLeft(sp.minutesToTarget) : '–'; }
+    else if (state === 'held') { lk = 'Charging'; lv = 'paused at ' + st.percent + '%'; }
+    else if (state === 'full') { lk = 'Charging'; lv = 'done'; }
+    else if (state === 'weak_charger') { lk = 'Time left at this rate'; lv = st.remainingMwh && mw < 0 ? fmtLeft(st.remainingMwh / -mw * 60) : '–'; }
+    $('#now-left-k').textContent = lk;
+    $('#now-left').textContent = lv;
+    $('#now-limit').innerHTML =
+      state === 'held' ? `<p class="hint" style="margin-top:6px">The charge limit (set in Lenovo Vantage) stops charging at about ${lim ?? st.percent}% to slow battery wear. The laptop now runs straight off the charger and the battery rests, so the level may slip a point or two. Charging starts again only after the charge falls lower.</p>`
+      : state === 'weak_charger' ? `<p class="hint" style="margin-top:6px;color:var(--debit-ink);font-weight:600">The charger is plugged in but the battery is still going down: the laptop uses more than the charger gives. The charger may be too weak (under 65 W), faulty, or loosely connected.</p>`
+      : state === 'charging' && sp.targetPct < 100 ? `<p class="hint" style="margin-top:6px">Charging stops at ${sp.targetPct}% (charge limit). It slows down near the top, so the last few percent take longer.</p>`
+      : '';
     $('#now-cap').textContent = st.remainingMwh != null && st.fullMwh ? `${(st.remainingMwh / 1000).toFixed(1)} of ${(st.fullMwh / 1000).toFixed(1)} Wh` : '–';
     const wi = (st.whatIf || []).filter(w => w.gainMinutes >= 1).slice(0, 3);
     $('#now-whatif').innerHTML = st.onAc ? '' : wi.length
@@ -427,9 +441,20 @@ function drawBal() {
   }
   // line segments: thick green on AC, ink while draining, red in a fast drain; break across long gaps with no sleep
   const gap = Math.max(10 * 60e3, 4 * (d1 - d0) / 700);
+  let jumpEnd = -1;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
-    if (b.t - a.t > gap && !S.sleeps.some(sl => sl.a < b.t && sl.b > a.t)) continue;
+    const slept = S.sleeps.some(sl => sl.a < b.t && sl.b > a.t);
+    if (b.t - a.t > gap && !slept) continue;
+    // Gauge jump: 5 % or more within 2 min while awake can't be real charge or drain (max ~0.5 % per 30 s here).
+    // It is the battery re-estimating itself, e.g. snapping to 100 % when it reports full. Drawn dashed, not as charge.
+    if (!slept && b.t - a.t <= 120e3 && Math.abs(b.pct - a.pct) >= 5) {
+      const x = bx(b.t), d = b.pct - a.pct;
+      s += `<line x1="${x}" y1="${by(a.pct)}" x2="${x}" y2="${by(b.pct)}" stroke="${mu}" stroke-width="1.5" stroke-dasharray="3 3"><title>The battery's gauge jumped from ${a.pct}% to ${b.pct}% at ${hm(b.t)}. No charge moved: the battery re-estimated its level${b.pct === 100 ? ' when it reported itself full' : ''}.</title></line>`;
+      const lbl = `gauge ${d > 0 ? '+' : '−'}${Math.abs(d)}%`, tw = lbl.length * 6.2, ly = by((a.pct + b.pct) / 2) + 4;
+      if (x - 6 - tw > jumpEnd + 8) { s += `<text x="${x - 6}" y="${ly}" text-anchor="end" font-size="11" fill="${mu}">${lbl}</text>`; jumpEnd = x; }
+      continue;
+    }
     const ac = a.ac && b.ac, fast = !ac && S.fast.some(r => r.a <= a.t && b.t <= r.b);
     s += `<line x1="${bx(a.t)}" y1="${by(a.pct)}" x2="${bx(b.t)}" y2="${by(b.pct)}" stroke="${ac ? cr : fast ? db : ink}" stroke-width="${ac || fast ? 3.5 : 2}" stroke-linecap="round"/>`;
   }
@@ -454,7 +479,9 @@ function drawBal() {
   // now marker
   const fresh = Date.now() - last.t < 5 * 60e3;
   const lx = bx(last.t), la = lx > BW - 110 ? 'end' : 'start';
-  s += `<circle cx="${lx}" cy="${by(last.pct)}" r="5.5" fill="var(--paper)" stroke="${ink}" stroke-width="2.5"/><text x="${lx + (la === 'end' ? -9 : 9)}" y="${by(last.pct) - 9}" text-anchor="${la}" font-size="12" font-weight="600" fill="${ink}">${last.pct}% ${fresh ? 'now' : 'at ' + hm(last.t)}</text>`;
+  // above the dot, unless that would run off the top of the chart (near 100 %)
+  const ly = by(last.pct) - 9 < PADT + 10 ? by(last.pct) + 20 : by(last.pct) - 9;
+  s += `<circle cx="${lx}" cy="${by(last.pct)}" r="5.5" fill="var(--paper)" stroke="${ink}" stroke-width="2.5"/><text x="${lx + (la === 'end' ? -9 : 9)}" y="${ly}" text-anchor="${la}" font-size="12" font-weight="600" fill="${ink}">${last.pct}% ${fresh ? 'now' : 'at ' + hm(last.t)}</text>`;
   s += '<g id="bal-hov" pointer-events="none"></g>';
   bsvg.innerHTML = s;
   renderFastNote();
@@ -1426,7 +1453,10 @@ function renderCharging() {
     renderChargeAside();
     return;
   }
-  const speed = d.avgChargeMw ? `${Math.round(d.avgChargeMw / 1000)} W${d.minutesTo90 ? ' · ' + fmtDur(d.minutesTo90 * 60) + ' to 90%' : ''}` : '–';
+  const full = S.status?.fullMwh, pctH = mw => full ? ` · ${Math.round(mw / full * 100)} %/h` : '';
+  const speed = d.avgChargeMw ? `${Math.round(d.avgChargeMw / 1000)} W${pctH(d.avgChargeMw)}${d.minutesTo90 ? ' · ' + fmtDur(d.minutesTo90 * 60) + ' to 90%' : ''}` : '–';
+  const dspeed = d.avgDischargeMw ? `${(d.avgDischargeMw / 1000).toFixed(1)} W${pctH(d.avgDischargeMw)}${full ? ' · a full charge lasts ' + fmtDur(full / d.avgDischargeMw * 3600) : ''}` : '–';
+  const limit = d.chargeLimitPct ? `stops at ${d.chargeLimitPct}%${d.hoursHeld >= 0.05 ? ' · paused there ' + hoursText(d.hoursHeld) : ''}` : 'not seen yet';
   const sess = d.sessions.map(s => `<tr class="${s.minutesAt95 >= 240 ? 'flag' : ''}"><td>${dayLabel(Date.parse(s.pluggedInUtc))} · ${hm(Date.parse(s.pluggedInUtc))}</td><td class="r">${s.fromPct}%</td><td class="r">${s.toPct}%</td><td class="r">${minsText(s.minutesOnCharger)}</td><td class="r">${minsText(s.minutesAt95)}</td></tr>`).join('')
     || `<tr><td colspan="5" class="empty">No charge sessions in this period.</td></tr>`;
   body.innerHTML = `
@@ -1436,12 +1466,14 @@ function renderCharging() {
         ${row('Charge sessions', d.sessionCount)}
         ${row('Usual range', d.usualLowPct != null ? `${d.usualLowPct}% → ${d.usualHighPct}%` : '–')}
         ${row('Charging speed, average', speed)}
+        ${row('Discharging speed, average', dspeed)}
+        ${row('Charge limit', limit)}
       </div>
       <div><h2 class="cap">Time spent at each charge level</h2>${histChart(d)}</div>
     </div>
     <h2 style="margin-top:var(--s6)">Charge sessions</h2>
     <table class="tight"><caption class="sr">Charge sessions, ${wk ? 'last 7 days' : 'last 30 days'}</caption><thead><tr><th scope="col">Plugged in</th><th scope="col" class="r">From</th><th scope="col" class="r">To</th><th scope="col" class="r">On charger</th><th scope="col" class="r">At 95%+</th></tr></thead><tbody>${sess}</tbody></table>
-    <p class="note">${d.sessionCount > d.sessions.length ? `Newest ${d.sessions.length} of ${d.sessionCount} sessions. ` : ''}Based on ${d.dataHours < 10 ? d.dataHours.toFixed(1) : Math.round(d.dataHours)} h of samples. Usual range is the 10th to 90th percentile of the charge while on battery. Sessions of 4 h or more at 95%+ are marked.${d.approxBeforeUtc ? ` Before ${dayLabel(Date.parse(d.approxBeforeUtc))} only hourly summaries exist: they count toward the hours and the bars, not the sessions, and are approximate.` : ''}</p>
+    <p class="note">${d.sessionCount > d.sessions.length ? `Newest ${d.sessions.length} of ${d.sessionCount} sessions. ` : ''}Based on ${d.dataHours < 10 ? d.dataHours.toFixed(1) : Math.round(d.dataHours)} h of samples. Usual range is the 10th to 90th percentile of the charge while on battery. Sessions of 4 h or more at 95%+ are marked. Charging speed counts time below 90% while charging. Discharging speed counts time awake on battery, not sleep. The charge limit is the level where charging stopped while the charger stayed in; on this Lenovo it is set in Lenovo Vantage.${d.approxBeforeUtc ? ` Before ${dayLabel(Date.parse(d.approxBeforeUtc))} only hourly summaries exist: they count toward the hours and the bars, not the sessions, and are approximate.` : ''}</p>
     ${d.recommend ? `<div class="box" style="margin-top:var(--s6)"><h2 class="cap">Recommendation</h2><p>The laptop spends about ${Math.round(d.hoursAt95PerWeek)} h a week at 95% or more on the charger. Turning on <b>Conservation Mode</b> in Lenovo Vantage holds the charge at about 80% while plugged in and slows wear.</p></div>` : ''}`;
   renderChargeAside();
 }
