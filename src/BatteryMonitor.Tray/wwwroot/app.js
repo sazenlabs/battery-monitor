@@ -91,10 +91,8 @@ $$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 /* ---------- live status (top bar, Balance now, Notices) ---------- */
 async function refreshLive() {
   try {
-    const [st, al, sens] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) }),
-      call('sensors').catch(() => null)]);
-    S.status = st; S.alerts = al || []; S.nowSens = sens;
-    if (!S.rules) S.rules = await call('rules_get').catch(() => null);
+    const [st, al] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) })]);
+    S.status = st; S.alerts = al || [];
     renderLive(null);
   } catch (e) {
     S.status = null;
@@ -141,15 +139,6 @@ function renderLive(err) {
       : state === 'charging' && sp.targetPct < 100 ? `<p class="hint" style="margin-top:6px">Charging stops at ${sp.targetPct}% (charge limit). It slows down near the top, so the last few percent take longer.</p>`
       : '';
     $('#now-cap').textContent = st.remainingMwh != null && st.fullMwh ? `${(st.remainingMwh / 1000).toFixed(1)} of ${(st.fullMwh / 1000).toFixed(1)} Wh` : '–';
-    // CPU temperature (needs PawnIO; the row stays hidden without a reading). Red from the heat alert's limit.
-    const sn = S.nowSens, tc = sn?.state === 'ok' ? sn.tempC : null;
-    $('#now-temp-row').hidden = tc == null;
-    if (tc != null) {
-      const hotAt = S.rules?.heatAlertC ?? 90;
-      $('#now-temp').innerHTML = `<span${tc >= hotAt ? ' style="color:var(--debit-ink)"' : ''}>${tc.toFixed(2)} °C</span>` +
-        (sn.packageW != null ? ` <span class="hint nw">${sn.packageW.toFixed(1)}&nbsp;W</span>` : '');
-      $('#now-temp-row').title = `CPU package temperature and power, updated with the status. The heat alert counts ${hotAt} °C as hot.`;
-    }
     const wi = (st.whatIf || []).filter(w => w.gainMinutes >= 1).slice(0, 3);
     $('#now-whatif').innerHTML = st.onAc ? '' : wi.length
       ? wi.map(w => `<div class="row"><span>Closing ${esc(friendly(w.name))} <span class="hint nw">${w.watts.toFixed(1)}&nbsp;W</span></span><span class="v cr">adds ${fmtGain(w.gainMinutes)}</span></div>`).join('')
@@ -157,6 +146,24 @@ function renderLive(err) {
       : '<p class="hint">Closing-an-app estimates appear after 2 minutes on battery.</p>';
   }
   renderNotices();
+}
+// CPU temperature in Balance now, every 2 s while the dashboard is visible (the battery figures stay at 10 s).
+// Needs PawnIO: the row stays hidden without a reading. Red from the heat alert's limit.
+let nowTempBusy = false;
+async function nowTempTick() {
+  if (document.hidden || nowTempBusy) return;
+  nowTempBusy = true;
+  try {
+    if (!S.rules) S.rules = await call('rules_get').catch(() => null);
+    const sn = await call('sensors').catch(() => null), tc = sn?.state === 'ok' ? sn.tempC : null;
+    $('#now-temp-row').hidden = tc == null;
+    if (tc != null) {
+      const hotAt = S.rules?.heatAlertC ?? 90;
+      $('#now-temp').innerHTML = `<span${tc >= hotAt ? ' style="color:var(--debit-ink)"' : ''}>${tc.toFixed(2)} °C</span>` +
+        (sn.packageW != null ? ` <span class="hint nw">${sn.packageW.toFixed(1)}&nbsp;W</span>` : '');
+      $('#now-temp-row').title = `CPU package temperature and power, every 2 s. The heat alert counts ${hotAt} °C as hot.`;
+    }
+  } finally { nowTempBusy = false; }
 }
 const alertTitle = a => {
   switch (a.kind) {
@@ -2166,6 +2173,7 @@ window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, rea
   refreshLive().finally(() => { loaded.live = true; if (S.view === 'statement') drawBal(); });
   if (S.view === 'statement') loadStatement(true);
   setInterval(refreshLive, 10000);
+  nowTempTick(); setInterval(nowTempTick, 2000);
   const navTick = () => call('health').then(h => { S.he = h; navHealth(); }).catch(() => {});
   navTick(); setInterval(navTick, 600000);
   setInterval(() => { if (S.view === 'statement' && isLive() && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
