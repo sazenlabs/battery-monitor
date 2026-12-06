@@ -88,7 +88,8 @@ public sealed class LiveState
             var t = ProcessTags.Compute(hasWindow: false, parentHasWindow: false, p.ServiceNames, p.Elevated);
             return new ProcessNowDto(p.Pid, p.ParentPid, p.Name, DisplayNames.Resolve(p.Path, p.Name), p.Path,
                 Math.Round(p.CpuPercent, 1), p.WorkingSetBytes, hours > 0 ? Math.Round(p.EnergyMwh / hours, 0) : 0,
-                p.ServiceNames, t.App, t.Background, t.Service, t.Elevated, t.Hidden);
+                p.ServiceNames, t.App, t.Background, t.Service, t.Elevated, t.Hidden,
+                hours > 0 ? Math.Round(p.ChipMwh / hours, 0) : 0);
         }).OrderByDescending(p => p.PowerMw).ThenByDescending(p => p.CpuPercent).ToList();
         return new ProcessesNowDto(list, updated);
     }

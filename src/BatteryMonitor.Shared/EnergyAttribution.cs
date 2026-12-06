@@ -37,4 +37,20 @@ public static class EnergyAttribution
         }
         return result;
     }
+
+    /// <summary>
+    /// Splits the CPU chip's measured energy (package power × time, from the PawnIO sensors) by CPU time: a process
+    /// that kept one of the N logical processors busy for the whole interval gets 1/N of it. The part no process
+    /// used (idle, memory controller, graphics) stays unassigned. Works on AC too, where the battery measures nothing.
+    /// Estimates only.
+    /// </summary>
+    public static List<ProcessSample> AttributeChip(IReadOnlyList<ProcessSample> procs, double chipMwh, double elapsedMs, int logicalProcessors)
+    {
+        double capacity = elapsedMs * Math.Max(1, logicalProcessors);
+        if (chipMwh <= 0 || capacity <= 0) return procs.ToList();
+        long total = 0;
+        foreach (var p in procs) total += Math.Max(0, p.CpuMsDelta);
+        double scale = total > capacity ? capacity / total : 1; // counters can overshoot a little
+        return procs.Select(p => p with { ChipMwh = Math.Max(0, p.CpuMsDelta) * scale / capacity * chipMwh }).ToList();
+    }
 }

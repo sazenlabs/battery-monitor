@@ -353,3 +353,16 @@ h3.sub-cap{font-size:var(--t-xs);letter-spacing:.07em;color:var(--ink-2);font-we
 .pick-range label{display:inline-flex;gap:6px;align-items:center;font-size:var(--t-sm);color:var(--ink-2)}
 .pick-range input{font:inherit;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper);border:1px solid var(--rule);padding:4px 6px}
 .fast-note{color:var(--debit-ink)}
+
+/* Storage */
+#v-storage h2.sec{margin-top:var(--s5)}
+.sgt td{padding:6px 8px}
+.sgt td.path{width:100%;overflow-wrap:anywhere;font-size:var(--t-sm)}
+.hint.path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sgt .nw,.nw{white-space:nowrap}
+.sgt .meta{font-size:var(--t-xs);color:var(--ink-3)}
+.vbar{height:6px;background:var(--paper-2);border:1px solid var(--hair);margin:4px 0 var(--s3)}
+.vbar i{display:block;height:100%;background:var(--ink);opacity:.75}
+.vbar i.full{background:var(--debit);opacity:1}
+.crumbs{font-size:var(--t-sm);margin:var(--s3) 0 var(--s2)}
+.v.db{color:var(--debit-ink)}

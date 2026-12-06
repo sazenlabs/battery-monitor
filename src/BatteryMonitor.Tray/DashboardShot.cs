@@ -4,13 +4,13 @@ using Microsoft.Web.WebView2.Core;
 namespace BatteryMonitor.Tray;
 
 /// <summary>
-/// Verification hook: <c>BatteryMonitor.Tray.exe --dashboard-shot DIR [--view statement|apps|sleep|health|charging|rules|startup|reports]</c>.
+/// Verification hook: <c>BatteryMonitor.Tray.exe --dashboard-shot DIR [--view statement|apps|sleep|health|charging|storage|rules|startup|reports]</c>.
 /// Opens the dashboard at 1440 x 900 CSS pixels (--width N changes the width), waits for each view to finish loading, writes
 /// DIR\VIEW.png with CapturePreviewAsync and exits. Without --view it shoots all of them.
 /// </summary>
 internal static class DashboardShot
 {
-    private static readonly string[] AllViews = ["statement", "apps", "sleep", "health", "charging", "rules", "startup", "reports"];
+    private static readonly string[] AllViews = ["statement", "apps", "sleep", "health", "charging", "storage", "rules", "startup", "reports"];
 
     public static int Run(string[] args)
     {
@@ -24,7 +24,7 @@ internal static class DashboardShot
         var views = view is null ? AllViews : [view];
         if (views.Any(v => !AllViews.Contains(v)))
         {
-            Console.Error.WriteLine("--view must be statement, apps, sleep, health, charging, rules, startup or reports.");
+            Console.Error.WriteLine("--view must be statement, apps, sleep, health, charging, storage, rules, startup or reports.");
             return 2;
         }
 

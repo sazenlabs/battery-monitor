@@ -28,7 +28,8 @@ public sealed record ProcessSample(
     long WorkingSetBytes,
     string? ServiceNames,
     double EnergyMwh,
-    bool Elevated = false);
+    bool Elevated = false,
+    double ChipMwh = 0);
 
 /// <summary>A power state change. Kind is one of: sleep, resume, ac_on, ac_off.</summary>
 public sealed record PowerEvent(DateTime Utc, string Kind, int Percent, string? Detail);

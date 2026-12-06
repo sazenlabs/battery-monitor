@@ -152,6 +152,23 @@ internal sealed class DashboardForm : Form
             case "sensor_series":
                 return Wrap(id, await _client.CallRawAsync(new PipeRequest("sensor_series",
                     FromUtc: Date(args, "fromUtc"), ToUtc: Date(args, "toUtc"), MaxPoints: Int(args, "maxPoints"))));
+            case "storage":
+            case "disk_live":
+            case "space_get":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest(op)));
+            case "space_scan":
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest("space_scan", Path: Str(args, "path"))));
+            case "open_path":
+            {
+                // Opens File Explorer with the item selected. Only an existing local file or folder; nothing else is run.
+                var p = Str(args, "path");
+                bool ok = p is not null && Path.IsPathFullyQualified(p) && !p.StartsWith(@"\\", StringComparison.Ordinal) && !p.Contains('"')
+                    && (File.Exists(p) || Directory.Exists(p));
+                if (!ok) return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(false, "That file or folder is no longer there."), PipeProtocol.Json));
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), $"/select,\"{p}\"") { UseShellExecute = false })?.Dispose();
+                return Wrap(id, JsonSerializer.Serialize(new ActionResultDto(true, "Opened."), PipeProtocol.Json));
+            }
             case "open_pawnio":
             {
                 // Only ever the official PawnIO site; the page cannot pass a URL.

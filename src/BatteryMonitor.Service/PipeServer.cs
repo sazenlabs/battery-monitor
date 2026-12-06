@@ -23,13 +23,20 @@ public sealed class PipeServer : BackgroundService
     private readonly WeeklyReportService? _reports;
     private readonly Func<BatterySample> _readBattery;
     private readonly HardwareSensors? _sensors;
+    private readonly StorageHealth? _storage;
+    private readonly DiskTrace? _disk;
+    private readonly SpaceScanner? _space;
 
     public PipeServer(LiveState state, Db db, IConfiguration config, ILogger<PipeServer> log,
         RulesStore? rules = null, BatterySaver? saver = null, StartupService? startup = null, WeeklyReportService? reports = null,
-        Func<BatterySample>? readBattery = null, HardwareSensors? sensors = null)
+        Func<BatterySample>? readBattery = null, HardwareSensors? sensors = null,
+        StorageHealth? storage = null, DiskTrace? disk = null, SpaceScanner? space = null)
     {
         _readBattery = readBattery ?? BatteryReader.Read;
         _sensors = sensors;
+        _storage = storage;
+        _disk = disk;
+        _space = space;
         _state = state;
         _db = db;
         _log = log;
@@ -184,6 +191,10 @@ public sealed class PipeServer : BackgroundService
                 case "export_apps": return Ser(ExportApps(req));
                 case "sensors": return _sensors is null ? Unavailable() : Ser(_sensors.Read());
                 case "sensor_series": return Ser(SensorSeries(req));
+                case "storage": return _storage is null ? Unavailable() : Ser(_storage.Read());
+                case "disk_live": return _disk is null ? Unavailable() : Ser(_disk.Snapshot());
+                case "space_get": return _space is null ? Unavailable() : Ser(_space.Get());
+                case "space_scan": return _space is null ? Unavailable() : Ser(_space.Start(req.Path));
                 default: return Ser(new ActionResultDto(false, $"Unknown op {req.Op}."));
             }
         }

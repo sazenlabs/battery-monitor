@@ -148,9 +148,19 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 cpu_w      REAL NULL
             );
             CREATE INDEX IF NOT EXISTS ix_sensor_samples_utc ON sensor_samples(utc);
-            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '4');
-            UPDATE meta SET value = '4' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 4;
+            INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
+            UPDATE meta SET value = '5' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 5;
             """);
+        // v5: estimated CPU chip energy per process (also on AC), from the package power sensor.
+        bool hasChip = false;
+        using (var info = con.CreateCommand())
+        {
+            info.Transaction = tx;
+            info.CommandText = "PRAGMA table_info(process_samples);";
+            using var r = info.ExecuteReader();
+            while (r.Read()) if (r.GetString(1) == "chip_mwh") hasChip = true;
+        }
+        if (!hasChip) Exec(con, tx, "ALTER TABLE process_samples ADD COLUMN chip_mwh REAL NOT NULL DEFAULT 0;");
         tx.Commit();
     }
 
@@ -210,8 +220,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO process_samples(utc, pid, parent_pid, name, path, cpu_percent, cpu_ms_delta,
-                                        working_set_bytes, service_names, energy_mwh)
-            VALUES ($utc, $pid, $ppid, $name, $path, $cpu, $cpuMs, $ws, $svc, $energy);
+                                        working_set_bytes, service_names, energy_mwh, chip_mwh)
+            VALUES ($utc, $pid, $ppid, $name, $path, $cpu, $cpuMs, $ws, $svc, $energy, $chip);
             """;
         var pUtc = cmd.Parameters.Add("$utc", SqliteType.Text);
         var pPid = cmd.Parameters.Add("$pid", SqliteType.Integer);
@@ -223,6 +233,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         var pWs = cmd.Parameters.Add("$ws", SqliteType.Integer);
         var pSvc = cmd.Parameters.Add("$svc", SqliteType.Text);
         var pEnergy = cmd.Parameters.Add("$energy", SqliteType.Real);
+        var pChip = cmd.Parameters.Add("$chip", SqliteType.Real);
 
         foreach (var p in procs)
         {
@@ -236,6 +247,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
             pWs.Value = p.WorkingSetBytes;
             pSvc.Value = (object?)p.ServiceNames ?? DBNull.Value;
             pEnergy.Value = p.EnergyMwh;
+            pChip.Value = p.ChipMwh;
             cmd.ExecuteNonQuery();
         }
         tx.Commit();
@@ -526,7 +538,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
             {
                 cmd.CommandText = """
                     SELECT pid, name, MAX(path), MAX(service_names), SUM(energy_mwh), SUM(cpu_ms_delta),
-                           MIN(utc), MAX(utc)
+                           MIN(utc), MAX(utc), SUM(chip_mwh)
                     FROM process_samples WHERE utc >= $from AND utc < $to
                     GROUP BY pid, name;
                     """;
@@ -543,7 +555,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                     var last = Parse(r.GetString(7));
                     var name = r.GetString(1);
                     var child = new ChildDto(r.GetInt32(0), name, r.IsDBNull(2) ? null : r.GetString(2),
-                        r.IsDBNull(3) ? null : r.GetString(3), energy, cpuSec, (last - first).TotalSeconds);
+                        r.IsDBNull(3) ? null : r.GetString(3), energy, cpuSec, (last - first).TotalSeconds, r.GetDouble(8));
                     if (!groups.TryGetValue(name, out var list)) groups[name] = list = new();
                     list.Add((child, first, last));
                 }
@@ -554,7 +566,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                     var path = kids.FirstOrDefault(c => c.Path is not null)?.Path;
                     apps.Add(new AppDto(key.ToLowerInvariant(), displayName(path, kids[0].Name), path,
                         kids.Sum(c => c.EnergyMwh), (list.Max(x => x.Last) - list.Min(x => x.First)).TotalSeconds,
-                        kids.Sum(c => c.CpuSeconds), kids));
+                        kids.Sum(c => c.CpuSeconds), kids, kids.Sum(c => c.ChipMwh)));
                 }
             }
         }

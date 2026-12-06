@@ -84,6 +84,7 @@ function show(v) {
   if (v === 'charging') { loadCharging(!S.ch); }
   if (v === 'startup') { loadStartup(!S.su.data); }
   if (v === 'reports') { loadReports(!S.re.list); }
+  if (v === 'storage') { loadStorage(); }
 }
 $$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 
@@ -606,11 +607,12 @@ function renderStmt() {
   const cpuMode = !(st.drainedMwh + st.sleptMwh > 0) && st.apps.some(a => a.cpuSeconds > 0);
   const apps = cpuMode ? [...st.apps].filter(a => a.cpuSeconds > 0).sort((a, b) => b.cpuSeconds - a.cpuSeconds) : st.apps;
   for (const a of apps.slice(0, OTHER_AFTER))
-    lines.push({ id: a.key, name: a.name, exe: a.key, v: a.energyMwh, run: a.runtimeSeconds, cpu: a.cpuSeconds, kids: a.children, kind: 'app',
+    lines.push({ id: a.key, name: a.name, exe: a.key, v: a.energyMwh, run: a.runtimeSeconds, cpu: a.cpuSeconds, chip: a.chipMwh || 0, kids: a.children, kind: 'app',
       meta: a.children.length > 1 ? a.children.length + ' processes' : '' });
   const rest = apps.slice(OTHER_AFTER);
   if (rest.length) lines.push({ id: '_others', name: `${rest.length} other apps`, v: rest.reduce((p, a) => p + a.energyMwh, 0), kind: 'others',
-    kids: rest.map(a => ({ name: a.name, v: a.energyMwh, cpu: a.cpuSeconds })), cpu: rest.reduce((p, a) => p + a.cpuSeconds, 0) });
+    kids: rest.map(a => ({ name: a.name, v: a.energyMwh, cpu: a.cpuSeconds, chip: a.chipMwh || 0 })), cpu: rest.reduce((p, a) => p + a.cpuSeconds, 0),
+    chip: rest.reduce((p, a) => p + (a.chipMwh || 0), 0) });
   if (cpuMode) { renderStmtCpu(lines, st, flagged); return; }
   lines.push({ id: '_base', name: 'Screen & system', meta: 'fixed 30% estimate', v: st.baselineMwh, kind: 'base' });
   if (Math.abs(st.unattributedMwh) >= 50) lines.push({ id: '_unat', name: 'Not attributed', meta: 'no process used CPU', v: st.unattributedMwh, kind: 'unat' });
@@ -696,8 +698,13 @@ function renderStmtCpu(lines, st, flagged) {
   for (const l of lines) { l.ex = total > 0 ? l.cpu / total * 100 : 0; l.sh = Math.floor(l.ex); }
   { const left = 100 - lines.reduce((p, l) => p + l.sh, 0); [...lines].sort((a, b) => (b.ex - b.sh) - (a.ex - a.sh)).slice(0, Math.max(0, left)).forEach(l => l.sh++); }
   const max = Math.max(...lines.map(l => l.cpu || 0), 1);
-  const ac = '<td class="r"><span class="noact" title="On AC the charger powers the laptop. Windows reports only what goes into the battery, not what the laptop draws, so there is no measured energy to split.">on AC</span></td>';
-  let h = `<tr class="cpunote"><td colspan="7">On AC for this whole span, so energy can't be measured per app. These apps ran while it charged, ranked by CPU time; Share is their share of CPU time.</td></tr>`;
+  const ac0 = '<td class="r"><span class="noact" title="On AC the charger powers the laptop. Windows reports only what goes into the battery, not what the laptop draws, so there is no measured energy to split.">on AC</span></td>';
+  // With the PawnIO sensors, the CPU chip's own energy is measured on AC too and split by CPU time (an estimate).
+  const chipTot = lines.reduce((p, l) => p + (l.chip || 0), 0), hasChip = chipTot >= 1;
+  const chipCell = v => hasChip ? `<td class="r"><span title="Estimated share of the CPU chip's measured energy (by CPU time). Screen and other parts are not included.">≈ ${fmtWh(v || 0)}</span></td>` : ac0;
+  let h = `<tr class="cpunote"><td colspan="7">${hasChip
+    ? "On AC for this whole span, so the battery measured nothing. Energy here is each app's share of the CPU chip's own measured energy, by CPU time (an estimate; screen and other parts not included). Share is their share of CPU time."
+    : "On AC for this whole span, so energy can't be measured per app. These apps ran while it charged, ranked by CPU time; Share is their share of CPU time."}</td></tr>`;
   for (const l of lines) {
     const isApp = l.kind === 'app', open = S.open.has(l.id) && l.kids;
     const { ended, running } = liveOf(l);
@@ -707,7 +714,7 @@ function renderStmtCpu(lines, st, flagged) {
       : `<span class="tog" style="padding-left:22px">${esc(l.name)}</span>`;
     const tag = (flag ? '<span class="tag elev">Stuck</span>' : l.meta ? `<span class="meta">${esc(l.meta)}</span>` : '') + runTag(running);
     const exe = isApp && l.name.toLowerCase() !== l.exe ? `<span class="meta">${esc(l.exe)}</span>` : '';
-    h += `<tr class="${flag ? 'flag' : ''}"><td class="name"><div class="lead">${name}${exe}${tag}</div></td>${ldCell(l.run ? fmtDur(l.run) : '–')}<td class="r">${l.cpu ? fmtDur(l.cpu) : '–'}</td>${ac}<td class="r"><span class="shbar" style="width:${Math.max(2, (l.cpu || 0) / max * 60)}px"></span>${l.sh}%</td><td class="r">–</td><td class="r">${stmtActs(l, ended)}</td></tr>`;
+    h += `<tr class="${flag ? 'flag' : ''}"><td class="name"><div class="lead">${name}${exe}${tag}</div></td>${ldCell(l.run ? fmtDur(l.run) : '–')}<td class="r">${l.cpu ? fmtDur(l.cpu) : '–'}</td>${chipCell(l.chip)}<td class="r"><span class="shbar" style="width:${Math.max(2, (l.cpu || 0) / max * 60)}px"></span>${l.sh}%</td><td class="r">–</td><td class="r">${stmtActs(l, ended)}</td></tr>`;
     if (S.confirm?.scope === 'stmt' && S.confirm.key === l.id) h += confirmRow(7);
     const live = S.procs && Date.now() - (S.procsAt || 0) < 60000 ? new Set(S.procs.map(p => p.pid)) : null;
     if (open) for (let k of [...l.kids].sort((a, b) => (b.cpuSeconds ?? b.cpu ?? 0) - (a.cpuSeconds ?? a.cpu ?? 0))) {
@@ -717,7 +724,7 @@ function renderStmtCpu(lines, st, flagged) {
     }
   }
   if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
-  h += `<tr class="tot"><td>Total CPU time</td><td></td><td class="r">${fmtDur(total)}</td><td class="r">0.0 Wh</td><td class="r">100%</td><td class="r">–</td><td></td></tr>`;
+  h += `<tr class="tot"><td>Total CPU time</td><td></td><td class="r">${fmtDur(total)}</td><td class="r">${hasChip ? '≈ ' + fmtWh(chipTot) + ' chip' : '0.0 Wh'}</td><td class="r">100%</td><td class="r">–</td><td></td></tr>`;
   tb.innerHTML = h;
 }
 
@@ -862,17 +869,20 @@ async function loadProt() {
     rerender();
   } catch { /* leave the list empty; the service still refuses protected processes */ }
 }
-const pw = mw => S.status?.onAc ? '–' : fmtW(mw);
+// On AC the battery measures nothing; with the PawnIO sensors the CPU chip's share is shown instead (estimate).
+const CHIP_TIP = "On AC: this app's share of the CPU chip's measured power, by CPU time (estimate). Screen and other parts are not included.";
+const pw = (mw, chip) => !S.status?.onAc ? fmtW(mw) : chip > 0 ? `<span title="${CHIP_TIP}">${fmtW(chip)} chip</span>` : '–';
 const FILTERS = { all: 'All', app: 'Apps', background: 'Background', service: 'Services', hidden: 'Hidden', elevated: 'Elevated' };
 function groupProcs(list) {
   const m = new Map();
   for (const p of list) {
     const k = p.name.toLowerCase();
     let g = m.get(k);
-    if (!g) m.set(k, g = { key: k, name: p.name, display: p.displayName, kids: [], cpu: 0, mem: 0, pw: 0 });
-    g.kids.push(p); g.cpu += p.cpuPercent; g.mem += p.workingSetBytes; g.pw += p.powerMw;
+    if (!g) m.set(k, g = { key: k, name: p.name, display: p.displayName, kids: [], cpu: 0, mem: 0, pw: 0, chip: 0 });
+    g.kids.push(p); g.cpu += p.cpuPercent; g.mem += p.workingSetBytes; g.pw += p.powerMw; g.chip += p.chipMw || 0;
   }
-  return [...m.values()].sort((a, b) => b.pw - a.pw || b.cpu - a.cpu);
+  const ac = S.status?.onAc;
+  return [...m.values()].sort((a, b) => (ac ? b.chip - a.chip : b.pw - a.pw) || b.cpu - a.cpu);
 }
 const tagsFor = kids => {
   const any = f => kids.some(p => p[f]);
@@ -905,21 +915,21 @@ function renderApps() {
       ? `<button class="tog" aria-expanded="${open}" data-t="${esc(g.key)}" data-s="apps"><svg class="i"><use href="#i-chev"/></svg>${esc(g.display)}</button>`
       : `<span class="tog" style="padding-left:22px">${esc(g.display)}</span>`;
     const exe = g.display.toLowerCase() !== g.key ? `<span class="meta">${esc(g.name)}</span>` : '';
-    h += `<tr class="pick${S.apSel === g.key ? ' sel' : ''}" data-sel="${esc(g.key)}"><td class="name"><div class="lead">${nm}${exe}${multi ? `<span class="meta">${g.kids.length} processes</span>` : ''}</div></td><td class="tags">${tagsFor(g.kids)}</td><td class="r">${multi ? '–' : g.kids[0].pid}</td><td class="r">${g.cpu.toFixed(1)}%</td><td class="r">${fmtMem(g.mem)}</td><td class="r"><b>${pw(g.pw)}</b></td><td class="r">${acts}</td></tr>`;
+    h += `<tr class="pick${S.apSel === g.key ? ' sel' : ''}" data-sel="${esc(g.key)}"><td class="name"><div class="lead">${nm}${exe}${multi ? `<span class="meta">${g.kids.length} processes</span>` : ''}</div></td><td class="tags">${tagsFor(g.kids)}</td><td class="r">${multi ? '–' : g.kids[0].pid}</td><td class="r">${g.cpu.toFixed(1)}%</td><td class="r">${fmtMem(g.mem)}</td><td class="r"><b>${pw(g.pw, g.chip)}</b></td><td class="r">${acts}</td></tr>`;
     if (S.confirm?.scope === 'apps' && S.confirm.key === g.key) h += confirmRow(7);
     if (open) for (const p of g.kids) {
       const dd = S.done['p' + p.pid];
       const pwhy = noActs(p.name, [p]);
       const pa = dd ? `<span class="done${dd.bad ? ' bad' : ''}">${esc(dd.msg)}</span>` : pwhy ? pwhy :
         `<div class="acts"><button class="btn" data-act="${S.suspended.has('p' + p.pid) ? 'resume' : 'suspend'}" data-pid="${p.pid}" data-name="${esc(p.name)}">${S.suspended.has('p' + p.pid) ? 'Resume' : 'Suspend'}</button><button class="btn kill" data-act="kill" data-pid="${p.pid}" data-name="${esc(p.name)} ${p.pid}">Kill</button></div>`;
-      h += `<tr class="sub"><td class="name"><div class="lead">${esc(p.name)} ${p.pid}${p.serviceNames ? `<span class="meta">${esc(p.serviceNames)}</span>` : ''}</div></td><td class="tags">${tagsFor([p])}</td><td class="r">${p.pid}</td><td class="r">${p.cpuPercent.toFixed(1)}%</td><td class="r">${fmtMem(p.workingSetBytes)}</td><td class="r">${pw(p.powerMw)}</td><td class="r">${pa}</td></tr>`;
+      h += `<tr class="sub"><td class="name"><div class="lead">${esc(p.name)} ${p.pid}${p.serviceNames ? `<span class="meta">${esc(p.serviceNames)}</span>` : ''}</div></td><td class="tags">${tagsFor([p])}</td><td class="r">${p.pid}</td><td class="r">${p.cpuPercent.toFixed(1)}%</td><td class="r">${fmtMem(p.workingSetBytes)}</td><td class="r">${pw(p.powerMw, p.chipMw)}</td><td class="r">${pa}</td></tr>`;
       if (S.confirm?.scope === 'apps' && S.confirm.key === 'p' + p.pid) h += confirmRow(7);
     }
   }
   $('#ap-body').innerHTML = h;
   $('#ap-empty').hidden = gs.length > 0;
   const at = S.procsUpd ? new Date(S.procsUpd).toLocaleTimeString('en-GB') : '';
-  $('#ap-live').innerHTML = `<span class="dot ap-dot"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? ' · on AC, so Power now is not measured per process' : ''}`;
+  $('#ap-live').innerHTML = `<span class="dot ap-dot"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? (all.some(p => p.chipMw > 0) ? " · on AC, so Power now is each app's share of the CPU chip's power (est.)" : ' · on AC, so Power now is not measured per process') : ''}`;
   renderSel(gs.find(g => g.key === S.apSel));
 }
 function renderSel(g) {
@@ -935,7 +945,7 @@ function renderSel(g) {
     ${kv(pids.length > 1 ? 'PIDs' : 'PID', pids.slice(0, 8).join(', ') + (pids.length > 8 ? ` and ${pids.length - 8} more` : ''))}
     ${kv('Parent', parent ? `${esc(parent.name)} (${parent.pid})` : k.parentPid ? `gone (${k.parentPid})` : '–')}
     ${svcs.length ? kv('Services', esc(svcs.join(', '))) : ''}
-    ${kv('CPU', g.cpu.toFixed(1) + '%')}${kv('Memory', fmtMem(g.mem))}${kv('Power now', S.status?.onAc ? 'not attributed on AC' : `<span class="${g.pw >= 1000 ? 'pill-bad' : ''}">${fmtW(g.pw)} (est.)</span>`)}
+    ${kv('CPU', g.cpu.toFixed(1) + '%')}${kv('Memory', fmtMem(g.mem))}${kv('Power now', S.status?.onAc ? (g.chip > 0 ? `${fmtW(g.chip)} CPU chip share (est.)` : 'not attributed on AC') : `<span class="${g.pw >= 1000 ? 'pill-bad' : ''}">${fmtW(g.pw)} (est.)</span>`)}
     ${kv('Type', tagsFor(g.kids))}
     ${kv('Protection', isBuiltProt(g.key) ? 'Built in, cannot be changed' : isProt(g.key)
       ? `On your list <button class="btn" data-prot="0" data-exe="${esc(normProt(g.key))}">Unprotect</button>`
@@ -1050,6 +1060,137 @@ $('#sys-box').addEventListener('click', async e => {
     const r = await call('open_tool', { tool: b.dataset.tool });
     $('#sys-msg').textContent = r.ok ? '' : r.message;
   } catch (err) { $('#sys-msg').textContent = errText(err); }
+});
+
+/* ---------- storage ---------- */
+// Live disk activity comes from an event trace the service runs only while this view polls it (it stops 20 s after);
+// the space scan runs only when asked. Drive health is cheap and refreshed every 10 s while the view is open.
+S.sg = { st: null, live: null, space: null, path: null, busy: false, tick: 0, msg: '' };
+const fmtBytes = b => b == null ? '–' : b >= 1e12 ? (b / 1e12).toFixed(2) + ' TB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : b >= 1e3 ? (b / 1e3).toFixed(0) + ' KB' : Math.round(b) + ' B';
+// Long paths keep their start (drive, top folder) and their end (the file name); the middle becomes …
+const shortPath = (p, n = 90) => p.length <= n ? p : p.slice(0, 28) + '…' + p.slice(-(n - 29));
+const fmtGb = g => g == null ? '–' : g >= 1000 ? (g / 1000).toFixed(1) + ' TB' : g.toFixed(0) + ' GB';
+async function loadStorage() {
+  clearError('#sg-error');
+  try {
+    const [st, sp] = await Promise.all([call('storage'), call('space_get').catch(e => ({ state: 'error', note: errText(e), folders: [], largestFiles: [] }))]);
+    S.sg.st = st; S.sg.space = sp;
+    renderDrives(); renderSpace();
+  } catch (e) { showError('#sg-error', e, loadStorage); }
+  loaded.storage = true;
+  storageTick();
+}
+async function storageTick() {
+  if (S.view !== 'storage' || document.hidden || S.sg.busy) return;
+  S.sg.busy = true;
+  try {
+    const t = ++S.sg.tick;
+    const jobs = [call('disk_live').catch(e => ({ state: 'error', note: errText(e), apps: [], files: [] }))];
+    if (S.sg.space?.state === 'running') jobs.push(call('space_get').then(sp => { S.sg.space = sp; renderSpace(); }).catch(() => {}));
+    if (t % 5 === 0) jobs.push(call('storage').then(st => { S.sg.st = st; renderDrives(); }).catch(() => {}));
+    const [live] = await Promise.all(jobs);
+    S.sg.live = live;
+    renderDiskLive();
+  } finally { S.sg.busy = false; }
+}
+function renderDrives() {
+  const st = S.sg.st;
+  if (!st) return;
+  const row = (k, v, cls = '') => `<div class="row"><span>${k}</span><span class="v ${cls}">${v}</span></div>`;
+  $('#sg-drives').innerHTML = '<h2 class="cap">Drive health</h2>' + (st.drives.length ? st.drives.map(d => {
+    const hot = d.tempC != null && d.warnTempC != null && d.tempC >= d.warnTempC;
+    const worn = d.lifePct != null && d.lifePct <= 20;
+    return `<h3 class="sub-cap">${esc(d.name)}</h3>` +
+      row('Temperature', d.tempC != null ? d.tempC.toFixed(2) + ' °C' : '–', hot ? 'db' : '') +
+      (d.warnTempC ? `<div class="hint">Warning at ${d.warnTempC} °C, critical at ${d.critTempC ?? '–'} °C</div>` : '') +
+      row('Life left', d.lifePct != null ? Math.round(d.lifePct) + '%' : '–', worn ? 'db' : '') +
+      (d.sparePct != null ? row('Spare blocks', Math.round(d.sparePct) + '%') : '') +
+      row('Written, lifetime', fmtGb(d.writtenGb)) + row('Read, lifetime', fmtGb(d.readGb)) +
+      (d.powerOnHours != null ? row('Powered on', `${Math.round(d.powerOnHours).toLocaleString('en-GB')} h${d.powerOnCount != null ? ` · ${Math.round(d.powerOnCount).toLocaleString('en-GB')} starts` : ''}`) : '') +
+      '<p class="hint">From the drive\'s own SMART report. Life left falls as the drive wears with writing.</p>';
+  }).join('') : `<p class="hint">${esc(st.note || 'No drive reported its health.')}</p>`);
+  $('#sg-vols').innerHTML = '<h2 class="cap">Drives</h2>' + st.volumes.map(v => {
+    const used = v.totalBytes - v.freeBytes, pct = v.totalBytes ? used / v.totalBytes * 100 : 0;
+    return `<div class="row"><span>${esc(v.name)}${v.label ? ' ' + esc(v.label) : ''}</span><span class="v ${pct >= 90 ? 'db' : ''}">${fmtBytes(v.freeBytes)} free of ${fmtBytes(v.totalBytes)}</span></div>` +
+      `<div class="vbar"><i style="width:${pct.toFixed(1)}%" class="${pct >= 90 ? 'full' : ''}"></i></div>`;
+  }).join('');
+}
+function renderDiskLive() {
+  const l = S.sg.live, host = $('#sg-live');
+  if (!l) return;
+  if (l.state !== 'ok') {
+    host.innerHTML = `<p class="hint">${l.state === 'starting' ? 'Starting to watch the disk…' : esc(l.note || 'Not available.')}</p>`;
+    return;
+  }
+  const rate = b => b >= 1 ? fmtBytes(b) + '/s' : '–';
+  const apps = l.apps.filter(a => a.readBps + a.writeBps >= 1);
+  const files = l.files.filter(f => f.readBps + f.writeBps >= 1);
+  host.innerHTML =
+    `<p class="lbl">Last ${Math.round(l.windowSeconds)} s · read ${rate(l.readBps)} · write ${rate(l.writeBps)} · refreshes every 2 s. Watching runs only while this tab is open.</p>` +
+    `<div class="tblwrap"><table class="sgt"><thead><tr><th scope="col">App</th><th scope="col" class="r">Read</th><th scope="col" class="r">Write</th></tr></thead><tbody>` +
+    (apps.length ? apps.slice(0, 8).map(a => `<tr><td>${esc(a.name)}${a.pid > 4 ? `<span class="meta"> ${a.pid}</span>` : ''}</td><td class="r">${rate(a.readBps)}</td><td class="r">${rate(a.writeBps)}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="muted">The disk is quiet.</td></tr>') + '</tbody></table></div>' +
+    `<div class="tblwrap"><table class="sgt" style="margin-top:var(--s4)"><thead><tr><th scope="col">File</th><th scope="col">By</th><th scope="col" class="r">Read</th><th scope="col" class="r">Write</th></tr></thead><tbody>` +
+    (files.length ? files.slice(0, 15).map(f => `<tr><td class="path" title="${esc(f.path)}">${esc(shortPath(f.path))}</td><td class="nw">${esc(f.app)}</td><td class="r">${rate(f.readBps)}</td><td class="r">${rate(f.writeBps)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="muted">No file reached the disk in this time.</td></tr>') + '</tbody></table></div>' +
+    '<p class="note">Physical disk reads and writes, as Resource Monitor shows them. Reads served from memory never reach the disk and are not listed. Writes Windows saves later are credited to the app that opened the file.</p>';
+}
+function renderSpace() {
+  const sp = S.sg.space, host = $('#sg-space');
+  if (!sp) return;
+  const vols = S.sg.st?.volumes || [];
+  const btns = vols.map(v => `<button class="btn" data-scan="${esc(v.name)}"${sp.state === 'running' ? ' disabled' : ''}>Scan ${esc(v.name)}</button>`).join('');
+  const intro = '<p class="hint">A scan reads every folder on the drive once. It takes a few minutes of disk and CPU work, so run it on the charger. Nothing runs until you press Scan.</p>';
+  if (sp.state === 'running') {
+    host.innerHTML = `<p class="lbl"><b>Scanning ${esc(sp.drive)}</b> · ${sp.filesSeen.toLocaleString('en-GB')} files, ${fmtBytes(sp.bytesSeen)} of ${fmtBytes(sp.totalBytes - sp.freeBytes)} used · ${fmtDur((Date.now() - Date.parse(sp.startedUtc)) / 1000)}</p>` +
+      `<div class="vbar"><i style="width:${Math.min(100, sp.totalBytes > sp.freeBytes ? sp.bytesSeen / (sp.totalBytes - sp.freeBytes) * 100 : 0).toFixed(1)}%"></i></div>` +
+      `<p class="hint path">${esc(sp.current || '')}</p><div class="acts" style="justify-content:flex-start"><button class="btn" data-scan="cancel">Stop scan</button></div>`;
+    return;
+  }
+  if (sp.state === 'none' || !sp.folders?.length) {
+    host.innerHTML = intro + `<div class="acts" style="justify-content:flex-start">${btns}</div>` + (sp.note ? `<p class="hint">${esc(sp.note)}</p>` : '') + (S.sg.msg ? `<p class="hint">${esc(S.sg.msg)}</p>` : '');
+    return;
+  }
+  const byParent = new Map();
+  for (const f of sp.folders) { const k = (f.parent || '').toLowerCase(); if (!byParent.has(k)) byParent.set(k, []); byParent.get(k).push(f); }
+  const root = sp.folders.find(f => !f.parent);
+  const cur = sp.folders.find(f => f.path.toLowerCase() === (S.sg.path || root?.path || '').toLowerCase()) || root;
+  // top-level folders are always kept by the scan; hide the empty or tiny ones (under 1 MB) here
+  const kids = (byParent.get(cur.path.toLowerCase()) || []).filter(k => k.bytes >= 1e6).sort((a, b) => b.bytes - a.bytes);
+  const shown = kids.reduce((p, k) => p + k.bytes, 0);
+  const crumbs = []; for (let f = cur; f; f = sp.folders.find(x => x.path.toLowerCase() === (f.parent || '').toLowerCase())) crumbs.unshift(f);
+  const used = sp.totalBytes - sp.freeBytes;
+  const max = Math.max(...kids.map(k => k.bytes), 1);
+  host.innerHTML =
+    `<p class="lbl">${esc(sp.drive)} scanned ${dayLabel(Date.parse(sp.finishedUtc))} ${hm(Date.parse(sp.finishedUtc))}${sp.state === 'cancelled' ? ' (stopped early, so sizes are low)' : ''} · ${sp.filesSeen.toLocaleString('en-GB')} files, ${fmtBytes(sp.bytesSeen)} found of ${fmtBytes(used)} used${used - sp.bytesSeen > 1e9 ? ` (the rest is Windows' own: restore points, file tables)` : sp.bytesSeen - used > 1e9 ? `. More is found than is used because Windows lists some files in several folders (hard links, mostly in WinSxS) and compressed files count at full size` : ''}</p>` +
+    `<div class="acts" style="justify-content:flex-start">${btns}</div>` +
+    `<nav class="crumbs" aria-label="Folder">${crumbs.map((f, i) => i === crumbs.length - 1 ? `<b>${esc(f.path.split('\\').filter(Boolean).pop() || f.path)}</b>` : `<button class="link" data-go="${esc(f.path)}">${esc(f.path.split('\\').filter(Boolean).pop() || f.path)}</button>`).join(' › ')} · ${fmtBytes(cur.bytes)}</nav>` +
+    `<div class="tblwrap"><table class="sgt"><thead><tr><th scope="col">Folder</th><th scope="col" class="r">Size</th><th scope="col" class="r">Files</th><th scope="col" class="r"><span class="sr">Open</span></th></tr></thead><tbody>` +
+    (kids.length ? kids.map(k => {
+      const deeper = byParent.has(k.path.toLowerCase());
+      const nm = esc(k.path.split('\\').pop());
+      return `<tr><td>${deeper ? `<button class="link" data-go="${esc(k.path)}">${nm}</button>` : nm}</td><td class="r"><span class="shbar" style="width:${Math.max(2, k.bytes / max * 80)}px"></span>${fmtBytes(k.bytes)}</td><td class="r">${k.files.toLocaleString('en-GB')}</td><td class="r"><button class="btn rm" data-open="${esc(k.path)}">Show</button></td></tr>`;
+    }).join('') : '<tr><td colspan="4" class="muted">No folder here is 100 MB or more.</td></tr>') +
+    (cur.bytes - shown > 1e6 ? `<tr><td class="muted">Files here and smaller folders</td><td class="r">${fmtBytes(cur.bytes - shown)}</td><td></td><td></td></tr>` : '') +
+    '</tbody></table></div>' +
+    `<h3 class="sub-cap" style="margin-top:var(--s5)">Largest files on ${esc(sp.drive)}</h3>` +
+    `<div class="tblwrap"><table class="sgt"><tbody>${sp.largestFiles.slice(0, 25).map(f => `<tr><td class="path" title="${esc(f.path)}">${esc(shortPath(f.path))}</td><td class="r">${fmtBytes(f.bytes)}</td><td class="r nw">${dayLabel(Date.parse(f.modifiedUtc))}</td><td class="r"><button class="btn rm" data-open="${esc(f.path)}">Show</button></td></tr>`).join('')}</tbody></table></div>` +
+    '<p class="note">Folders of 100 MB or more are listed. Links and junctions are not followed; OneDrive files kept only online count as 0. Windows shares some files between folders (WinSxS), so those can look bigger than they are. Show opens File Explorer at the item; nothing is deleted from here.</p>' +
+    (S.sg.msg ? `<p class="hint">${esc(S.sg.msg)}</p>` : '');
+}
+$('#v-storage').addEventListener('click', async e => {
+  const go = e.target.closest('[data-go]'), sc = e.target.closest('[data-scan]'), op = e.target.closest('[data-open]');
+  if (go) { S.sg.path = go.dataset.go; renderSpace(); return; }
+  if (op) { try { const r = await call('open_path', { path: op.dataset.open }); S.sg.msg = r.ok ? '' : r.message; } catch (err) { S.sg.msg = errText(err); } renderSpace(); return; }
+  if (sc) {
+    try {
+      const r = await call('space_scan', { path: sc.dataset.scan });
+      S.sg.msg = r.ok ? '' : r.message;
+      if (r.ok && sc.dataset.scan !== 'cancel') S.sg.path = null;
+      S.sg.space = await call('space_get');
+    } catch (err) { S.sg.msg = errText(err); }
+    renderSpace();
+  }
 });
 
 /* ---------- sleep ---------- */
@@ -1842,6 +1983,7 @@ window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, rea
   setInterval(() => { if (S.view === 'statement' && isLive() && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
   setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
   setInterval(sysTick, 2000);
+  setInterval(storageTick, 2000);
   if (S.view === 'apps') sysTick();
   setInterval(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
 })();

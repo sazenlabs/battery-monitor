@@ -27,6 +27,7 @@
     <button data-v="health">Health <span class="n" id="n-health"></span></button>
     <button data-v="startup">Startup</button>
     <button data-v="charging">Charging</button>
+    <button data-v="storage">Storage</button>
     <button data-v="rules">Rules</button>
     <button data-v="reports">Reports</button>
   </nav>
@@ -218,6 +219,21 @@
     <div id="ru-form"><div class="sk" style="width:60%;margin:var(--s5) 0"></div><div class="sk" style="width:45%;margin:var(--s4) 0"></div><div class="sk" style="width:52%;margin:var(--s4) 0"></div></div>
   </div>
   <aside id="ru-aside"></aside>
+</section>
+
+<section class="view" id="v-storage" aria-labelledby="sg-h">
+  <div>
+    <div class="period"><div><h1 id="sg-h">Storage</h1><p class="lbl">What is reading and writing the disk now, and what takes the space</p></div></div>
+    <div id="sg-error"></div>
+    <h2 class="sec">Disk activity now</h2>
+    <div id="sg-live"><div class="sk" style="width:60%;margin:var(--s4) 0"></div></div>
+    <h2 class="sec">What takes the space</h2>
+    <div id="sg-space"><div class="sk" style="width:60%;margin:var(--s4) 0"></div></div>
+  </div>
+  <aside>
+    <div class="box" id="sg-drives"><h2 class="cap">Drive health</h2><div class="sk" style="width:70%;margin:8px 0"></div></div>
+    <div class="box" id="sg-vols"><h2 class="cap">Drives</h2><div class="sk" style="width:70%;margin:8px 0"></div></div>
+  </aside>
 </section>
 
 <section class="view" id="v-reports" aria-labelledby="re-h">

@@ -34,6 +34,9 @@ builder.Services.AddSingleton(sp => new BatterySaver(sp.GetRequiredService<IProc
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<BatterySaver>()));
 builder.Services.AddSingleton<LiveState>();
 builder.Services.AddSingleton<HardwareSensors>();
+builder.Services.AddSingleton<StorageHealth>();
+builder.Services.AddSingleton<DiskTrace>();
+builder.Services.AddSingleton(sp => new SpaceScanner(sp.GetRequiredService<ILogger<SpaceScanner>>()));
 builder.Services.AddSingleton(sp => new StartupService(sp.GetRequiredService<Db>(), new SystemStartupSource(),
     new StartupManager(new RegistryStartup(), new ScServiceConfig(), new ComTaskConfig(), handlesUser: false),
     enumerateUser: !WindowsServiceHelpers.IsWindowsService()));

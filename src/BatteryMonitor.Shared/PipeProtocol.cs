@@ -26,7 +26,7 @@ public static class PipeProtocol
 /// screen_state (ScreenOn), screen_split, startup_list (UserItems from the tray), startup_set (Id, Enabled or ChangeId, Name,
 /// PerDayMwh), startup_record (Change, or ChangeId to mark one undone), startup_changes, reports_list, report_get (Path),
 /// export_battery or export_apps (FromUtc, ToUtc), sensors (CPU temperature, power, clocks now),
-/// sensor_series (FromUtc, ToUtc, MaxPoints).
+/// sensor_series (FromUtc, ToUtc, MaxPoints), storage, disk_live, space_get, space_scan (Path: a drive or "cancel").
 /// </summary>
 public sealed record PipeRequest(string Op, int? N = null, int? Pid = null, DateTime? SinceUtc = null,
     DateTime? FromUtc = null, DateTime? ToUtc = null, int? MaxPoints = null, RulesConfig? Rules = null,
@@ -56,11 +56,11 @@ public sealed record BatterySeriesDto(List<object?[]> Points);
 
 /// <summary>One PID inside an app. EnergyMwh is an ESTIMATE.</summary>
 public sealed record ChildDto(int Pid, string Name, string? Path, string? ServiceNames,
-    double EnergyMwh, double CpuSeconds, double RuntimeSeconds);
+    double EnergyMwh, double CpuSeconds, double RuntimeSeconds, double ChipMwh = 0);
 
 /// <summary>One app, grouped by exe name. EnergyMwh is an ESTIMATE and equals the sum of its children.</summary>
 public sealed record AppDto(string Key, string Name, string? Path, double EnergyMwh,
-    double RuntimeSeconds, double CpuSeconds, List<ChildDto> Children);
+    double RuntimeSeconds, double CpuSeconds, List<ChildDto> Children, double ChipMwh = 0);
 
 /// <summary>
 /// Energy statement for a span. DrainedMwh is measured at the battery (awake, on battery).
@@ -79,7 +79,7 @@ public sealed record SleepSessionDto(DateTime SleepUtc, DateTime ResumeUtc, doub
 /// <summary>One process in the live list, with tags. PowerMw is an ESTIMATE.</summary>
 public sealed record ProcessNowDto(int Pid, int ParentPid, string Name, string DisplayName, string? Path,
     double CpuPercent, long WorkingSetBytes, double PowerMw, string? ServiceNames,
-    bool App, bool Background, bool Service, bool Elevated, bool Hidden);
+    bool App, bool Background, bool Service, bool Elevated, bool Hidden, double ChipMw = 0);
 
 public sealed record ProcessesNowDto(List<ProcessNowDto> Processes, DateTime UpdatedUtc);
 

@@ -213,6 +213,26 @@ public sealed class Collector : BackgroundService
         var procs = _sampler.Sample(now);
         var attributed = EnergyAttribution.Attribute(procs, energy);
 
+        // CPU temperature and package power, when the PawnIO driver is there. Never lets a sensor problem stop the sample.
+        double? cpuTemp = null;
+        double chipMwh = 0;
+        if (_sensors is not null)
+        {
+            try
+            {
+                var s = _sensors.Read();
+                cpuTemp = s.TempC;
+                if (s.TempC is not null || s.PackageW is not null) _db.InsertSensor(now, s.TempC, s.PackageW);
+                chipMwh = s.PackageW is double w ? w * 1000 * energyElapsed.TotalHours : 0;
+            }
+            catch (Exception ex) { _log.LogWarning(ex, "Saving CPU sensors failed"); }
+        }
+
+        // The chip's share per process, by CPU time. Also on AC, where nothing is measured at the battery.
+        if (chipMwh > 0)
+            attributed = EnergyAttribution.AttributeChip(attributed, chipMwh, energyElapsed.TotalMilliseconds, Environment.ProcessorCount);
+
+
         if (battery.Percent >= 0)
         {
             _db.InsertBattery(battery, EnergyAttribution.BaselineMwh(energy));
@@ -233,19 +253,6 @@ public sealed class Collector : BackgroundService
         }
 
         _db.InsertProcesses(attributed);
-
-        // CPU temperature and package power, when the PawnIO driver is there. Never lets a sensor problem stop the sample.
-        double? cpuTemp = null;
-        if (_sensors is not null)
-        {
-            try
-            {
-                var s = _sensors.Read();
-                cpuTemp = s.TempC;
-                if (s.TempC is not null || s.PackageW is not null) _db.InsertSensor(now, s.TempC, s.PackageW);
-            }
-            catch (Exception ex) { _log.LogWarning(ex, "Saving CPU sensors failed"); }
-        }
 
         if (battery.Percent >= 0)
             _live.Update(battery, attributed, energyElapsed.TotalHours, energy);
