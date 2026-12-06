@@ -36,7 +36,7 @@ public sealed class Collector : BackgroundService
 
     public Collector(Db db, LiveState live, IConfiguration config, ILogger<Collector> log,
         RulesStore rules, PowerEvents power, BatterySaver saver, IProcessControl processControl, WeeklyReportService? weekly = null,
-        HardwareSensors? sensors = null, UsnJournal? usn = null)
+        HardwareSensors? sensors = null, UsnJournal? usn = null, RuleScope? scope = null)
     {
         _db = db;
         _live = live;
@@ -55,7 +55,7 @@ public sealed class Collector : BackgroundService
         _cfg = EffectiveRules();
         _rulesVersion = _rules.Version;
         _health = new HealthService(db, log);
-        _engine = new RulesEngine(_cfg, _interval, processControl, db, new DbSummarySource(db), unusual: new UnusualDrain(db));
+        _engine = new RulesEngine(_cfg, _interval, processControl, db, new DbSummarySource(db), unusual: new UnusualDrain(db), scope: scope);
     }
 
     /// <summary>
@@ -204,7 +204,8 @@ public sealed class Collector : BackgroundService
             {
                 energy = Math.Abs(rate) * energyElapsed.TotalHours;
             }
-            else if (battery.RemainingMwh is int remaining && _lastBattery?.RemainingMwh is int previous
+            // Capacity drop only across a normal interval: after sleep it holds the whole sleep loss, which is not app use.
+            else if (elapsed <= 3 * _interval && battery.RemainingMwh is int remaining && _lastBattery?.RemainingMwh is int previous
                 && previous - remaining >= 0)
             {
                 energy = previous - remaining;

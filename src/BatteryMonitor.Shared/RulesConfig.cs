@@ -48,6 +48,15 @@ public sealed class RulesConfig
     /// </summary>
     public int ProtectedVersion { get; set; }
 
+    /// <summary>
+    /// Set by the service when the rules are saved, never by the client: the SID of the user who saved them. Auto-kill and
+    /// battery saver act only on that user's processes. Null in older files (then: the console user's processes).
+    /// </summary>
+    public string? ActsForSid { get; set; }
+
+    /// <summary>Set by the service: the rules were saved by an elevated administrator, so they may act on any process.</summary>
+    public bool ActsForAnyone { get; set; }
+
     /// <summary>Protected by default but removable: they were built in until 2026-12-04.</summary>
     public static readonly string[] DefaultProtected = ["claude.exe", "rclone.exe"];
 
@@ -83,6 +92,8 @@ public sealed class RulesConfig
             HeatAlertC = Math.Round(Clamp(HeatAlertC, 50, 110, 90), 1),
             HeatMinutes = Math.Round(Clamp(HeatMinutes, 1, 60, 5), 1),
             ProtectedVersion = 1,
+            ActsForSid = ActsForSid,
+            ActsForAnyone = ActsForAnyone,
         };
 
         if (ParseTime(DailySummaryTime) is { } t)

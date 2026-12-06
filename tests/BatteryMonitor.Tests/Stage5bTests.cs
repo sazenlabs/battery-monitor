@@ -280,9 +280,11 @@ public sealed class StartupAuditTests
         using var t = new TempDb();
         var reg = new FakeStartupRegistry(); var svc = new FakeServices(); var task = new FakeTasks();
         svc.Types["Vantage"] = "Automatic";
-        var service = new StartupService(t.Db, new FakeStartupSource(), new StartupManager(reg, svc, task, false, () => Now), false,
-            @"C:\Windows", () => true, () => Now, () => Now.AddHours(-3));
         var id = StartupId.Make("service", "machine", "service", "Vantage");
+        var src = new FakeStartupSource();
+        src.Machine.Add(new StartupItemRaw(id, "Lenovo Vantage", "service", "Service · automatic", false, null, @"C:\Program Files\Lenovo.exe", null, true, "Automatic"));
+        var service = new StartupService(t.Db, src, new StartupManager(reg, svc, task, false, () => Now), false,
+            @"C:\Windows", () => true, () => Now, () => Now.AddHours(-3));
 
         var set = service.Set(new PipeRequest("startup_set", Id: id, Enabled: false, Name: "Lenovo Vantage", PerDayMwh: 250));
         Assert.True(set.Ok);

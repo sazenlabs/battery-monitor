@@ -33,8 +33,99 @@ public class Stage6Tests
         bool process = PipeAuthorization.ProcessOps.Contains(op);
         Assert.False(PipeAuthorization.Decide(op, Stranger, Other).Ok);
         Assert.False(PipeAuthorization.Decide(op, Remote, Me).Ok);
-        Assert.True(PipeAuthorization.Decide(op, Console1, Me).Ok);
+        Assert.True(PipeAuthorization.Decide(op, Console1, Me, Medium).Ok);
         Assert.True(PipeAuthorization.Decide(op, Admin, process ? Me : null).Ok);
+    }
+
+    private const int Medium = 0x2000, High = 0x3000;
+
+    [Theory]
+    [InlineData("kill")]
+    [InlineData("suspend")]
+    [InlineData("resume")]
+    public void ProcessOps_RefuseTheSameUsersElevatedProcess(string op)
+    {
+        var (ok, err) = PipeAuthorization.Decide(op, Console1, Me, High);
+        Assert.False(ok);
+        Assert.Equal(PipeAuthorization.HigherIntegrity, err);
+        Assert.False(PipeAuthorization.Decide(op, Console1, Me, null).Ok); // integrity unknown: refused
+        Assert.True(PipeAuthorization.Decide(op, Admin, Me, High).Ok);     // an elevated admin may
+        Assert.True(PipeAuthorization.Decide(op, Console1 with { IntegrityRid = High }, Me, High).Ok);
+    }
+
+    [Theory]
+    [MemberData(nameof(PrivateRead))]
+    public void PrivateReadOps_OnlyConsoleUserOrAdmin(string op)
+    {
+        Assert.False(PipeAuthorization.Decide(op, Stranger).Ok);
+        Assert.True(PipeAuthorization.Decide(op, Console1).Ok);
+        Assert.True(PipeAuthorization.Decide(op, Admin).Ok);
+        Assert.False(PipeAuthorization.Decide(op, Remote).Ok);
+    }
+
+    [Fact]
+    public void Handle_KillWithAnotherName_IsRefused_PidWasReused()
+    {
+        var server = Server(out _);
+        server.OwnerOf = _ => Me;
+        server.IntegrityOfPid = _ => Medium;
+        server.NameOfPid = _ => "otherapp";
+        var r = JsonSerializer.Deserialize<ActionResultDto>(
+            server.Handle("""{"op":"kill","pid":999999,"name":"someapp.exe"}""", Console1), PipeProtocol.Json)!;
+        Assert.False(r.Ok);
+        Assert.Contains("different program", r.Message);
+    }
+
+    [Fact]
+    public void ReadLine_RefusesAnOverlongRequest()
+    {
+        var big = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(new string('x', 5000) + "\n"));
+        Assert.Null(PipeServer.ReadLineAsync(big, 4096, CancellationToken.None).GetAwaiter().GetResult());
+        var ok = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"op\":\"status\"}\r\nrest"));
+        Assert.Equal("{\"op\":\"status\"}", PipeServer.ReadLineAsync(ok, 4096, CancellationToken.None).GetAwaiter().GetResult());
+    }
+
+    [Fact]
+    public void RulesSet_RecordsWhoSavedThem_NotWhatTheClientSent()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "bm6-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var rules = new RulesStore(Path.Combine(dir, "rules.json"));
+        var server = new PipeServer(new LiveState(), new Db(Path.Combine(dir, "t.db")), new ConfigurationBuilder().Build(),
+            NullLogger<PipeServer>.Instance, rules);
+        server.Handle("""{"op":"rules_set","rules":{"actsForAnyone":true,"actsForSid":"S-1-5-18"}}""", Console1);
+        Assert.False(rules.Get().ActsForAnyone);
+        Assert.Equal(Me, rules.Get().ActsForSid);
+        server.Handle("""{"op":"rules_set","rules":{}}""", Admin);
+        Assert.True(rules.Get().ActsForAnyone);
+        Assert.Null(rules.Get().ActsForSid);
+    }
+
+    [Fact]
+    public void RuleScope_ActsOnlyOnTheSaversProcesses()
+    {
+        var owners = new Dictionary<int, string?> { [1] = Me, [2] = Other, [3] = null };
+        var scope = new RuleScope(pid => owners[pid], () => Other);
+        var mine = new RulesConfig { ActsForSid = Me };
+        Assert.True(scope.Allows(mine, 1));
+        Assert.False(scope.Allows(mine, 2));
+        Assert.False(scope.Allows(mine, 3));
+        Assert.True(scope.Allows(new RulesConfig { ActsForAnyone = true }, 2));
+        Assert.True(scope.Allows(new RulesConfig(), 2));  // older file: the console user's (Other) processes only
+        Assert.False(scope.Allows(new RulesConfig(), 1));
+        Assert.False(new RuleScope(_ => Me, () => null).Allows(new RulesConfig(), 1)); // nobody at the console: nothing
+    }
+
+    [Fact]
+    public void PathPrivacy_HidesOtherProfilesOnly()
+    {
+        var p = new PathPrivacy(@"C:\Users", @"C:\Users\me");
+        Assert.True(p.Shows(@"C:\Users"));
+        Assert.True(p.Shows(@"C:\Users\me\Downloads\a.iso"));
+        Assert.True(p.Shows(@"C:\Users\Public\x"));
+        Assert.True(p.Shows(@"D:\Games\x"));
+        Assert.False(p.Shows(@"C:\Users\admin\secret.txt"));
+        Assert.False(p.Shows(@"C:\Users\meanwhile\x")); // a name starting like the own one is not the own profile
     }
 
     [Theory]
@@ -47,7 +138,7 @@ public class Stage6Tests
         Assert.False(ok);
         Assert.Equal(PipeAuthorization.OwnProcessesOnly, err);
         Assert.False(PipeAuthorization.Decide(op, Console1, null).Ok);   // unknown owner
-        Assert.True(PipeAuthorization.Decide(op, Console1, Me.ToLowerInvariant()).Ok);
+        Assert.True(PipeAuthorization.Decide(op, Console1, Me.ToLowerInvariant(), 0x2000).Ok);
         Assert.True(PipeAuthorization.Decide(op, Admin, Me).Ok);          // elevated admin: any owner
         Assert.True(PipeAuthorization.Decide(op, Admin, null).Ok);
         // An admin in another session who is not elevated is just a stranger.
@@ -65,6 +156,8 @@ public class Stage6Tests
     public void Classification_HasNoOverlap_AndMutatingProcessOpsAreMutating()
     {
         Assert.Empty(PipeAuthorization.ReadOnlyOps.Intersect(PipeAuthorization.MutatingOps));
+        Assert.Empty(PipeAuthorization.PrivateReadOps.Intersect(PipeAuthorization.MutatingOps));
+        Assert.Empty(PipeAuthorization.PrivateReadOps.Intersect(PipeAuthorization.ReadOnlyOps));
         Assert.All(PipeAuthorization.ProcessOps, o => Assert.Contains(o, PipeAuthorization.MutatingOps));
     }
 
@@ -165,6 +258,34 @@ public class Stage6Tests
     }
 
     public static IEnumerable<object[]> ReadOnly() => PipeAuthorization.ReadOnlyOps.Select(o => new object[] { o });
+    public static IEnumerable<object[]> PrivateRead() => PipeAuthorization.PrivateReadOps.Select(o => new object[] { o });
     public static IEnumerable<object[]> Mutating() => PipeAuthorization.MutatingOps.Select(o => new object[] { o });
     public static IEnumerable<object[]> AllOps() => PipeAuthorization.AllOps.Select(o => new object[] { o });
+}
+
+public class StartupAllowListTests
+{
+    [Fact]
+    public void Set_refuses_an_item_that_is_not_on_the_startup_list()
+    {
+        using var t = new TempDb();
+        var svc = new FakeServices();
+        svc.Types["WinDefend"] = "Automatic";
+        var service = new StartupService(t.Db, new FakeStartupSource(),
+            new StartupManager(new FakeStartupRegistry(), svc, new FakeTasks(), false), false, @"C:\Windows", () => true);
+        var r = service.Set(new PipeRequest("startup_set", Id: StartupId.Make("service", "machine", "service", "WinDefend"), Enabled: false));
+        Assert.False(r.Ok);
+        Assert.Equal("Automatic", svc.Types["WinDefend"]);
+    }
+
+    [Fact]
+    public void Record_refuses_to_mark_a_machine_change_undone()
+    {
+        using var t = new TempDb();
+        var service = new StartupService(t.Db, new FakeStartupSource(),
+            new StartupManager(new FakeStartupRegistry(), new FakeServices(), new FakeTasks(), false), false, @"C:\Windows", () => true);
+        long id = t.Db.InsertStartupChange(new StartupChangeDto(0, DateTime.UtcNow, "service|machine|service|X", "X", "service", "Automatic", "Manual", null, null));
+        Assert.False(service.Record(new PipeRequest("startup_record", ChangeId: id)).Ok);
+        Assert.Null(t.Db.StartupChange(id)!.UndoneUtc);
+    }
 }

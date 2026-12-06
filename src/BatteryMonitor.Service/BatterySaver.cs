@@ -50,7 +50,12 @@ public sealed class BatterySaver
         public List<SuspendedDto> Suspended { get; set; } = new();
         /// <summary>The overlay to restore, or null when the mode was not changed.</summary>
         public Guid? PreviousOverlay { get; set; }
+        /// <summary>How many times turning off has failed for what is still listed; given up after <see cref="MaxUndoTries"/>.</summary>
+        public int UndoTries { get; set; }
     }
+
+    /// <summary>A resume or power-mode restore that fails is retried on later ticks this many times, then dropped.</summary>
+    public const int MaxUndoTries = 10;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -61,8 +66,11 @@ public sealed class BatterySaver
     private readonly object _gate = new();
     private Persisted _state;
 
-    public BatterySaver(IProcessControl pc, IPowerMode power, IMetaStore meta, ILogger? log = null)
+    private readonly RuleScope? _scope;
+
+    public BatterySaver(IProcessControl pc, IPowerMode power, IMetaStore meta, ILogger? log = null, RuleScope? scope = null)
     {
+        _scope = scope;
         _pc = pc;
         _power = power;
         _meta = meta;
@@ -115,6 +123,7 @@ public sealed class BatterySaver
         {
             if (!wanted.Contains(ProcessControl.NormalizeName(p.Name))) continue;
             if (_pc.ProtectedReason(p.Pid, p.Name) is not null) continue;
+            if (_scope is not null && !_scope.Allows(cfg, p.Pid)) continue; // only the processes of whoever saved the rules
             var r = _pc.Suspend(p.Pid);
             if (r.Ok) s.Suspended.Add(new SuspendedDto(p.Pid, ProcessControl.NormalizeName(p.Name)));
             else failed.Add($"{p.Name}: {r.Message}");
@@ -147,6 +156,7 @@ public sealed class BatterySaver
     private AlertDto? Deactivate(DateTime utc, string why)
     {
         var resumed = new List<SuspendedDto>();
+        var retry = new List<SuspendedDto>();
         var problems = new List<string>();
         foreach (var sp in _state.Suspended)
         {
@@ -156,7 +166,7 @@ public sealed class BatterySaver
             if (!string.Equals(ProcessControl.NormalizeName(name), sp.Name, StringComparison.OrdinalIgnoreCase))
             { problems.Add($"PID {sp.Pid} is now a different program"); continue; }
             var r = _pc.Resume(sp.Pid);
-            if (r.Ok) resumed.Add(sp); else problems.Add($"{sp.Name}: {r.Message}");
+            if (r.Ok) resumed.Add(sp); else { retry.Add(sp); problems.Add($"{sp.Name}: {r.Message}"); }
         }
 
         bool restored = false;
@@ -167,8 +177,18 @@ public sealed class BatterySaver
         }
 
         bool hadMode = _state.PreviousOverlay is not null;
-        _state = new Persisted();
+        // Whatever failed stays recorded and is tried again on the next tick (and after a service restart), so a process
+        // is not left suspended, or the power mode changed, without anything to undo it. After MaxUndoTries it is dropped.
+        int tries = _state.UndoTries + 1;
+        bool keep = (retry.Count > 0 || (hadMode && !restored)) && tries < MaxUndoTries;
+        bool firstTry = _state.UndoTries == 0;
+        _state = keep
+            ? new Persisted { Active = true, Suspended = retry, PreviousOverlay = restored ? null : _state.PreviousOverlay, UndoTries = tries }
+            : new Persisted();
         Save();
+        // A retry that changed nothing stays quiet; the first attempt, any success and giving up are reported.
+        if (keep && !firstTry && resumed.Count == 0 && !restored) return null;
+        if (!keep && (retry.Count > 0 || (hadMode && !restored))) problems.Add($"gave up after {tries} tries");
 
         var did = new List<string>();
         if (resumed.Count > 0) did.Add($"resumed {Describe(resumed)}");

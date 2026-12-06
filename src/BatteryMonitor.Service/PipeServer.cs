@@ -11,7 +11,10 @@ namespace BatteryMonitor.Service;
 /// <summary>Serves the JSON-line pipe API with a small bounded number of concurrent clients.</summary>
 public sealed class PipeServer : BackgroundService
 {
-    public const int Workers = 4;
+    public const int Workers = 8;
+
+    /// <summary>Longest request line accepted. The largest real one (startup_list with the user's items) is a few KB.</summary>
+    public const int MaxRequestBytes = 1024 * 1024;
 
     private readonly LiveState _state;
     private readonly Db _db;
@@ -67,7 +70,7 @@ public sealed class PipeServer : BackgroundService
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                _log.LogWarning(ex, "Pipe client failed");
+                _log.LogDebug(ex, "Pipe client failed"); // Debug: a misbehaving local client must not flood the Event Log
                 try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
             }
         }
@@ -103,17 +106,36 @@ public sealed class PipeServer : BackgroundService
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, leaveOpen: true);
-        var line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
+        var line = await ReadLineAsync(pipe, MaxRequestBytes, timeout.Token).ConfigureAwait(false);
         // Impersonation only works after the first read, so the caller is identified here.
-        var response = Handle(line, CallerGather.Of(pipe));
+        var response = line is null ? Ser(new ActionResultDto(false, "Request too large.")) : Handle(line, CallerGather.Of(pipe));
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), timeout.Token).ConfigureAwait(false);
         await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
         try { pipe.WaitForPipeDrain(); } catch (IOException) { }
     }
 
+    /// <summary>Reads one UTF-8 line (without the newline). Null when it is longer than <paramref name="max"/> bytes.</summary>
+    internal static async Task<string?> ReadLineAsync(Stream s, int max, CancellationToken ct)
+    {
+        var buf = new MemoryStream();
+        var one = new byte[4096];
+        while (true)
+        {
+            int n = await s.ReadAsync(one, ct).ConfigureAwait(false);
+            if (n == 0) break;
+            int nl = Array.IndexOf(one, (byte)'\n', 0, n);
+            buf.Write(one, 0, nl >= 0 ? nl : n);
+            if (buf.Length > max) return null;
+            if (nl >= 0) break;
+        }
+        return Encoding.UTF8.GetString(buf.GetBuffer(), 0, (int)buf.Length).TrimEnd('\r');
+    }
+
     /// <summary>Owner SID of a process; replaceable in tests.</summary>
     internal Func<int, string?> OwnerOf { get; set; } = CallerGather.OwnerSid;
+
+    /// <summary>Integrity RID of a process; replaceable in tests.</summary>
+    internal Func<int, int?> IntegrityOfPid { get; set; } = ProcessOwner.IntegrityOf;
 
     /// <summary>Name of a running process, null when it has ended; replaceable in tests.</summary>
     internal Func<int, string?> NameOfPid { get; set; } = ProcessControl.NameOf;
@@ -143,6 +165,7 @@ public sealed class PipeServer : BackgroundService
 
             var op = req.Op?.ToLowerInvariant();
             string? owner = null;
+            int? integrity = null;
             if (op is not null && PipeAuthorization.ProcessOps.Contains(op) && req.Pid is int target)
             {
                 // The protected list applies to everyone, so it is answered before the ownership check.
@@ -152,12 +175,16 @@ public sealed class PipeServer : BackgroundService
                 // A process that has already exited has no owner to read; say so instead of "not yours".
                 if (name is null)
                     return Ser(new ActionResultDto(false, $"PID {target} has already ended."));
-                owner = caller.IsElevatedAdmin ? null : OwnerOf(target);
+                // The client may say which program it meant: a PID reused since the user confirmed is refused.
+                if (!string.IsNullOrEmpty(req.Name) && !string.Equals(ProcessControl.NormalizeName(name), ProcessControl.NormalizeName(req.Name), StringComparison.OrdinalIgnoreCase))
+                    return Ser(new ActionResultDto(false, $"PID {target} is now a different program ({name}), so nothing was done."));
+                if (!caller.IsElevatedAdmin) { owner = OwnerOf(target); integrity = IntegrityOfPid(target); }
             }
-            var (allowed, error) = PipeAuthorization.Decide(op, caller, owner);
+            var (allowed, error) = PipeAuthorization.Decide(op, caller, owner, integrity);
             if (!allowed)
             {
-                _log.LogWarning("Pipe op {Op} denied for {Sid}: {Error}", op, caller.Sid, error);
+                // Debug, not Warning: any local user could otherwise flood the Event Log with denied requests.
+                _log.LogDebug("Pipe op {Op} denied for {Sid}: {Error}", op, caller.Sid, error);
                 return op == "rules_set" && _rules is not null
                     ? Ser(new RulesSetDto(false, new List<RulesError> { new("", error!) }, _rules.Get()))
                     : Ser(new ActionResultDto(false, error!));
@@ -176,7 +203,7 @@ public sealed class PipeServer : BackgroundService
                 case "sleep_sessions": return Ser(_db.SleepSessions(From(req), To(req)));
                 case "alerts": return Ser(_db.AlertsSince(req.SinceUtc ?? DateTime.UtcNow.AddHours(-1)));
                 case "rules_get": return RulesGet();
-                case "rules_set": return RulesSet(req);
+                case "rules_set": return RulesSet(req, caller);
                 case "health": return Ser(Health());
                 case "charging": return Ser(Charging(req));
                 case "screen_state": return ScreenState(req);
@@ -192,11 +219,11 @@ public sealed class PipeServer : BackgroundService
                 case "sensors": return _sensors is null ? Unavailable() : Ser(_sensors.Read());
                 case "sensor_series": return Ser(SensorSeries(req));
                 case "storage": return _storage is null ? Unavailable() : Ser(_storage.Read());
-                case "disk_live": return _disk is null ? Unavailable() : Ser(_disk.Snapshot());
-                case "space_get": return _space is null ? Unavailable() : Ser(_space.Get());
+                case "disk_live": return _disk is null ? Unavailable() : Ser(Private(caller, _disk.Snapshot()));
+                case "space_get": return _space is null ? Unavailable() : Ser(Private(caller, _space.Get()));
                 case "space_scan": return _space is null ? Unavailable() : Ser(_space.Start(req.Path));
-                case "storage_series": return Ser(_db.StorageSeries(From(req), To(req), req.MaxPoints ?? 700));
-                case "storage_statement": return Ser(_db.StorageStatement(From(req), To(req), req.Path, DisplayNames.Resolve));
+                case "storage_series": return Ser(_db.StorageSeries(From(req), To(req), Points(req, 700)));
+                case "storage_statement": return Ser(Private(caller, _db.StorageStatement(From(req), To(req), req.Path, DisplayNames.Resolve)));
                 default: return Ser(new ActionResultDto(false, $"Unknown op {req.Op}."));
             }
         }
@@ -205,6 +232,14 @@ public sealed class PipeServer : BackgroundService
             return Ser(new ActionResultDto(false, $"Request failed: {ex.Message}"));
         }
     }
+
+    // Names inside other users' profile folders are left out unless the caller is an elevated administrator.
+    private static SpaceDto Private(CallerInfo c, SpaceDto d) => PathPrivacy.For(c) is { } p ? p.Filter(d) : d;
+    private static DiskLiveDto Private(CallerInfo c, DiskLiveDto d) => PathPrivacy.For(c) is { } p ? p.Filter(d) : d;
+    private static StorageStatementDto Private(CallerInfo c, StorageStatementDto d) => PathPrivacy.For(c) is { } p ? p.Filter(d) : d;
+
+    /// <summary>Points asked for, kept between 2 and 2000.</summary>
+    private static int Points(PipeRequest req, int fallback) => Math.Clamp(req.MaxPoints ?? fallback, 2, 2000);
 
     private static string Unavailable() => Ser(new ActionResultDto(false, "Not available."));
 
@@ -260,10 +295,13 @@ public sealed class PipeServer : BackgroundService
         return Ser(new RulesGetDto(_rules.Get(), saver, ProcessControl.BuiltInProtected.ToList()));
     }
 
-    private string RulesSet(PipeRequest req)
+    private string RulesSet(PipeRequest req, CallerInfo caller)
     {
         if (_rules is null) return Ser(new ActionResultDto(false, "Rules are not available."));
         if (req.Rules is null) return Ser(new RulesSetDto(false, new List<RulesError> { new("", "No rules were sent.") }, _rules.Get()));
+        // Whose processes the rules may act on comes from who saved them, never from the request.
+        req.Rules.ActsForAnyone = caller.IsElevatedAdmin;
+        req.Rules.ActsForSid = caller.IsElevatedAdmin ? null : caller.Sid;
         var (ok, errors, config) = _rules.Set(req.Rules);
         if (ok) _log.LogInformation("Rules updated over the pipe");
         return Ser(new RulesSetDto(ok, errors, config));
@@ -274,7 +312,7 @@ public sealed class PipeServer : BackgroundService
 
     private BatterySeriesDto BatterySeries(PipeRequest req)
     {
-        var pts = _db.BatterySeries(From(req), To(req), req.MaxPoints ?? 600);
+        var pts = _db.BatterySeries(From(req), To(req), Points(req, 600));
         return new BatterySeriesDto(pts
             .Select(p => new object?[] { p.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), p.Percent, p.RateMw, p.OnAc })
             .ToList());
@@ -282,7 +320,7 @@ public sealed class PipeServer : BackgroundService
 
     private SensorSeriesDto SensorSeries(PipeRequest req)
     {
-        var pts = _db.SensorSeries(From(req), To(req), req.MaxPoints ?? 600);
+        var pts = _db.SensorSeries(From(req), To(req), Points(req, 600));
         return new SensorSeriesDto(pts
             .Select(p => new object?[] { p.Utc.ToString("O", System.Globalization.CultureInfo.InvariantCulture), p.TempC, p.PackageW })
             .ToList());

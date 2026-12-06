@@ -42,6 +42,13 @@ typography:
     lineHeight: 1.15
     letterSpacing: "-0.01em"
     fontVariation: "'wdth' 92"
+  figure:
+    fontFamily: "Archivo, Segoe UI Variable Text, Segoe UI, system-ui, sans-serif"
+    fontSize: "40px"
+    fontWeight: 600
+    lineHeight: 1.05
+    letterSpacing: "-0.02em"
+    fontVariation: "'wdth' 88"
   title:
     fontFamily: "Archivo, Segoe UI Variable Text, Segoe UI, system-ui, sans-serif"
     fontSize: "20px"

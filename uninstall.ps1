@@ -34,15 +34,19 @@ if (-not $isAdmin -and -not $WhatIf) {
     Write-Host 'Administrator rights are needed. Asking once...'
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-UserSid', $UserSid, '-Elevated')
     if ($RemoveData) { $argList += '-RemoveData' }
-    try { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs }
-    catch { Write-Error 'Elevation was cancelled or failed; nothing was removed.' }
+    try {
+        $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Write-Host "The elevated uninstall failed (exit $($p.ExitCode))." -ForegroundColor Red; exit $p.ExitCode }
+    }
+    catch { Write-Error 'Elevation was cancelled or failed; nothing was removed.'; exit 1 }
     return
 }
 if (-not $isAdmin) { Write-Host '[WhatIf] Would ask for administrator rights once (UAC) and continue elevated.' }
 
 try {
-    Act 'Stop the tray app if it is running' {
-        Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Act 'Stop the tray app if it is running, and wait until it has exited' {
+        $tray = Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue
+        if ($tray) { $tray | Stop-Process -Force; $tray | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue }
     }
 
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue

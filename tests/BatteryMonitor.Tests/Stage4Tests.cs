@@ -17,12 +17,12 @@ internal sealed class FakePc : IProcessControl
 {
     public readonly Dictionary<int, string> Live = new();
     public readonly List<int> Killed = new(), Suspended = new(), Resumed = new();
-    public bool KillFails;
+    public bool KillFails, ResumeFails;
 
     public string? ProtectedReason(int pid, string? name) => ProcessControl.ProtectedReason(pid, name);
     public ActionResultDto Kill(int pid) { if (KillFails) return new(false, "Windows refused: Access is denied."); Killed.Add(pid); return new(true, "ok"); }
     public ActionResultDto Suspend(int pid) { Suspended.Add(pid); return new(true, "ok"); }
-    public ActionResultDto Resume(int pid) { Resumed.Add(pid); return new(true, "ok"); }
+    public ActionResultDto Resume(int pid) { if (ResumeFails) return new(false, "Windows refused: Access is denied."); Resumed.Add(pid); return new(true, "ok"); }
     public string? NameOf(int pid) => Live.GetValueOrDefault(pid);
 }
 
@@ -328,6 +328,58 @@ public sealed class Stage4SaverTests
         Assert.Equal(Guid.Empty, power.Current);                                // previous mode restored
         Assert.False(restarted.State().Active);
         Assert.False(meta.Values.ContainsKey(BatterySaver.MetaKey));
+    }
+
+    [Fact]
+    public void A_failed_resume_stays_recorded_and_is_retried_until_it_works()
+    {
+        var pc = new FakePc();
+        pc.Live[20] = "Teams";
+        var meta = new FakeMeta();
+        var saver = new BatterySaver(pc, new FakePower(), meta);
+        var cfg = Cfg(true, false, "teams");
+        saver.Update(T0, true, false, cfg, new[] { P(20, "Teams.exe") });
+        Assert.True(saver.State().Active);
+
+        pc.ResumeFails = true;
+        var first = saver.Update(T0.AddMinutes(5), false, true, cfg, []);
+        Assert.NotNull(first);                                                  // the first failure is reported
+        Assert.True(saver.State().Active);                                      // and kept, not forgotten
+        Assert.Null(saver.Update(T0.AddMinutes(6), true, true, cfg, []));       // a retry that fails again stays quiet
+
+        pc.ResumeFails = false;
+        var done = saver.Update(T0.AddMinutes(7), true, true, cfg, []);
+        Assert.NotNull(done);
+        Assert.Equal(new[] { 20 }, pc.Resumed);
+        Assert.False(saver.State().Active);
+        Assert.False(meta.Values.ContainsKey(BatterySaver.MetaKey));
+    }
+
+    [Fact]
+    public void A_resume_that_never_works_is_given_up_after_the_limit()
+    {
+        var pc = new FakePc { ResumeFails = true };
+        pc.Live[20] = "Teams";
+        var saver = new BatterySaver(pc, new FakePower(), new FakeMeta());
+        var cfg = Cfg(true, false, "teams");
+        saver.Update(T0, true, false, cfg, new[] { P(20, "Teams.exe") });
+        AlertDto? last = null;
+        for (int i = 0; i < BatterySaver.MaxUndoTries; i++) last = saver.Update(T0.AddMinutes(1 + i), true, true, cfg, []) ?? last;
+        Assert.False(saver.State().Active);
+        Assert.Contains("gave up", last!.Message);
+    }
+
+    [Fact]
+    public void Rules_saved_by_one_user_do_not_suspend_another_users_process()
+    {
+        var pc = new FakePc();
+        pc.Live[20] = "Teams"; pc.Live[30] = "Teams";
+        var owners = new Dictionary<int, string?> { [20] = "S-me", [30] = "S-other" };
+        var saver = new BatterySaver(pc, new FakePower(), new FakeMeta(), scope: new BatteryMonitor.Service.RuleScope(p => owners[p], () => "S-me"));
+        var cfg = Cfg(true, false, "teams");
+        cfg.ActsForSid = "S-me";
+        saver.Update(T0, true, false, cfg, new[] { P(20, "Teams.exe"), P(30, "Teams.exe") });
+        Assert.Equal(new[] { 20 }, pc.Suspended);
     }
 
     [Fact]

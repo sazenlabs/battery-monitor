@@ -23,6 +23,20 @@ public sealed class StartupService
     private readonly Func<DateTime> _bootUtc;
     private readonly Func<DateTime, BootTimingDto?> _bootTiming;
     private volatile Tuple<DateTime, BootTimingDto?>? _timingCache; // a reference, so pipe threads never see half of it
+    private volatile Tuple<DateTime, List<StartupItemRaw>>? _machineCache; // walking every task and service is slow
+
+    /// <summary>The machine scan is reused for this long (it walks every scheduled task and service).</summary>
+    public static readonly TimeSpan MachineCacheFor = TimeSpan.FromSeconds(60);
+
+    /// <summary>Machine items, from a scan at most <see cref="MachineCacheFor"/> old unless <paramref name="fresh"/>.</summary>
+    private List<StartupItemRaw> Machine(bool fresh = false)
+    {
+        var now = _now();
+        if (!fresh && _machineCache is { } c && now - c.Item1 < MachineCacheFor && now >= c.Item1) return c.Item2;
+        var list = _source.EnumerateMachine();
+        _machineCache = Tuple.Create(now, list);
+        return list;
+    }
 
     /// <param name="enumerateUser">True in a console run, where the service runs as the user. As LocalSystem its HKCU is not the user's.</param>
     public StartupService(Db db, IStartupSource source, StartupManager manager, bool enumerateUser,
@@ -43,7 +57,7 @@ public sealed class StartupService
     public StartupListDto List(List<StartupItemRaw>? userItems)
     {
         var now = _now();
-        var raw = new List<StartupItemRaw>(_source.EnumerateMachine());
+        var raw = new List<StartupItemRaw>(Machine());
         if (_enumerateUser) raw.AddRange(_source.EnumerateUser());
         if (userItems is not null) raw.AddRange(userItems.Where(i => StartupId.IsUserScope(i.Id)));
         var (visible, win, prot) = StartupClassifier.Classify(raw, _systemRoot);
@@ -100,15 +114,27 @@ public sealed class StartupService
             if (change is null) return new(false, "That change was not found.", null);
             if (change.UndoneUtc is not null) return new(false, "That change was already undone.", null);
             var r = _manager.Restore(change);
-            if (r.Ok) _db.MarkStartupUndone(cid, _now());
+            if (r.Ok) { _db.MarkStartupUndone(cid, _now()); _machineCache = null; }
             return new(r.Ok, r.Message, null);
         }
         if (string.IsNullOrEmpty(req.Id) || req.Enabled is not bool enable) return new(false, "Missing id or enabled.", null);
+        // Only an item the Startup page itself lists may be changed: Windows and protected items, and any service or task
+        // the client names that is not in the list, are refused (the service runs as LocalSystem; the caller may not).
+        if (!StartupId.IsUserScope(req.Id) && !IsListed(req.Id)) return new(false, "That item is not on the Startup list, so it can't be changed here.", null);
         var (res, ch) = _manager.SetEnabled(req.Id, enable, req.Name, req.PerDayMwh);
         if (ch is null) return new(res.Ok, res.Message, null);
-        if (MarkOriginalUndone(ch)) return new(true, res.Message, null);
+        if (MarkOriginalUndone(ch)) { _machineCache = null; return new(true, res.Message, null); }
+        _machineCache = null; // the list must show the change
         long id = _db.InsertStartupChange(ch);
         return new(true, res.Message, ch with { Id = id });
+    }
+
+    /// <summary>True when <paramref name="id"/> is one of the machine items the Startup page shows (exact id match).</summary>
+    public bool IsListed(string id)
+    {
+        bool In(List<StartupItemRaw> items) => StartupClassifier.Classify(items, _systemRoot).Visible
+            .Any(i => string.Equals(i.Id, id, StringComparison.Ordinal));
+        return In(Machine()) || In(Machine(fresh: true)); // a fresh scan only when the cached one lacks it
     }
 
     /// <summary>Stores a change the tray made in the user's context, or marks one undone.</summary>
@@ -122,7 +148,12 @@ public sealed class StartupService
             return new(true, "Recorded.", c with { Id = id });
         }
         if (req.ChangeId is long cid)
+        {
+            // Only a change the tray made (user context) is marked undone this way; a machine change is undone by Set.
+            var ch = _db.StartupChange(cid);
+            if (ch is null || !StartupId.IsUserScope(ch.ItemId)) return new(false, "Only user-context changes are recorded this way.", null);
             return new(_db.MarkStartupUndone(cid, _now()), "Marked undone.", null);
+        }
         return new(false, "Nothing to record.", null);
     }
 

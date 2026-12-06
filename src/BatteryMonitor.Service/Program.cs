@@ -29,9 +29,10 @@ builder.Services.AddSingleton(_ => RulesStore.Default());
 builder.Services.AddSingleton<IProcessControl, SystemProcessControl>();
 builder.Services.AddSingleton<IPowerMode, WindowsPowerMode>();
 builder.Services.AddSingleton<PowerEvents>();
+builder.Services.AddSingleton(_ => RuleScope.System());
 builder.Services.AddSingleton(sp => new BatterySaver(sp.GetRequiredService<IProcessControl>(),
     sp.GetRequiredService<IPowerMode>(), sp.GetRequiredService<Db>(),
-    sp.GetRequiredService<ILoggerFactory>().CreateLogger<BatterySaver>()));
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<BatterySaver>(), sp.GetRequiredService<RuleScope>()));
 builder.Services.AddSingleton<LiveState>();
 builder.Services.AddSingleton<HardwareSensors>();
 builder.Services.AddSingleton<StorageHealth>();

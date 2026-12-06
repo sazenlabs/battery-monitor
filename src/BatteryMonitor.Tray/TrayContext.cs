@@ -34,7 +34,9 @@ internal sealed class TrayContext : ApplicationContext
         _tray.BalloonTipClicked += (_, _) =>
         {
             if (_balloonReport is { } path) ReportOpener.Open(path);
+            _balloonReport = null;
         };
+        _tray.BalloonTipClosed += (_, _) => _balloonReport = null;
 
         // The display state goes to the service as events; the service cannot get display notifications itself.
         try { _screen = new ScreenWatcher(on => { _screenOn = on; _screenDirty = true; _ = FlushScreenAsync(); }); }
@@ -116,27 +118,33 @@ internal sealed class TrayContext : ApplicationContext
         catch (Exception ex) { Console.Error.WriteLine("Screen state failed: " + ex.Message); }
     }
 
+    private Font? _boldFont; // one bold font for the menu heading, not a new GDI font on every rebuild
+
     private void RebuildMenu()
     {
+        // Clear() does not dispose the items; the old ones (and their submenus) would leak handles on every open.
+        var old = _menu.Items.Cast<ToolStripItem>().Where(i => i != _pauseItem).ToList();
         _menu.Items.Clear();
+        foreach (var i in old) i.Dispose();
+        _boldFont ??= new Font(_menu.Font, FontStyle.Bold);
 
         _menu.Items.Add(new ToolStripMenuItem(TrayText.Summary(_status)) { Enabled = false });
         _menu.Items.Add(new ToolStripSeparator());
 
         if (_top is { Processes.Count: > 0 })
         {
-            _menu.Items.Add(new ToolStripLabel("Using the most right now") { Font = new Font(_menu.Font, FontStyle.Bold) });
+            _menu.Items.Add(new ToolStripLabel("Using the most right now") { Font = _boldFont });
             foreach (var p in _top.Processes.Take(5))
             {
                 var item = new ToolStripMenuItem($"{p.Name}  ·  {p.PowerMw / 1000.0:0.0} W (est.)");
-                item.DropDownItems.Add("Suspend", null, async (_, _) => await RunAsync(() => _client.SuspendAsync(p.Pid)));
-                item.DropDownItems.Add("Resume", null, async (_, _) => await RunAsync(() => _client.ResumeAsync(p.Pid)));
+                item.DropDownItems.Add("Suspend", null, async (_, _) => await RunAsync(() => _client.SuspendAsync(p.Pid, p.Name)));
+                item.DropDownItems.Add("Resume", null, async (_, _) => await RunAsync(() => _client.ResumeAsync(p.Pid, p.Name)));
                 item.DropDownItems.Add("Kill", null, async (_, _) =>
                 {
                     var answer = MessageBox.Show(
                         $"Stop {p.Name} (PID {p.Pid})? Anything unsaved in it is lost.",
                         "Battery Monitor", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
-                    if (answer == DialogResult.OK) await RunAsync(() => _client.KillAsync(p.Pid));
+                    if (answer == DialogResult.OK) await RunAsync(() => _client.KillAsync(p.Pid, p.Name));
                 });
                 _menu.Items.Add(item);
             }
@@ -157,11 +165,13 @@ internal sealed class TrayContext : ApplicationContext
         try
         {
             var r = await action();
+            _balloonReport = null; // this balloon is not a weekly report
             _tray.ShowBalloonTip(5000, "Battery Monitor", r.Message, r.Ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
             await RefreshAsync();
         }
         catch (Exception ex)
         {
+            _balloonReport = null;
             _tray.ShowBalloonTip(5000, "Battery Monitor", ex.Message, ToolTipIcon.Error);
         }
     }
@@ -174,6 +184,7 @@ internal sealed class TrayContext : ApplicationContext
         _tray.Visible = false;
         _tray.Dispose();
         BatteryIcon.Destroy(_icon);
+        _boldFont?.Dispose();
         base.ExitThreadCore();
     }
 }

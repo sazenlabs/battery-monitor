@@ -87,7 +87,20 @@ public sealed class SpaceScanner
         return Get();
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern IntPtr GetCurrentThread();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool SetThreadPriority(IntPtr thread, int priority);
+    private const int BackgroundBegin = 0x00010000, BackgroundEnd = 0x00020000;
+
     private void Run(string root)
+    {
+        // Background mode lowers disk and memory priority too (ThreadPriority.Lowest only lowers CPU), so the scan
+        // does not slow the user's own disk work.
+        bool bg = SetThreadPriority(GetCurrentThread(), BackgroundBegin);
+        try { RunScan(root); }
+        finally { if (bg) SetThreadPriority(GetCurrentThread(), BackgroundEnd); }
+    }
+
+    private void RunScan(string root)
     {
         var folders = new List<SpaceFolderDto>();
         var top = new PriorityQueue<SpaceFileDto, long>(); // smallest of the kept files on top

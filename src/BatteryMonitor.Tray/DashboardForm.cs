@@ -26,10 +26,12 @@ internal sealed class DashboardForm : Form
     public Task Ready => _ready.Task;
 
     /// <summary>The app icon (battery on a green tile) for the window and taskbar; falls back to Windows' generic one.</summary>
-    private static Icon AppIcon()
+    private readonly Icon? _ownIcon; // disposed with the form; the shared system icon never is
+
+    private static Icon? LoadAppIcon()
     {
         using var st = typeof(DashboardForm).Assembly.GetManifestResourceStream("BatteryMonitor.Tray.app.ico");
-        return st is null ? SystemIcons.Application : new Icon(st);
+        return st is null ? null : new Icon(st);
     }
 
     public DashboardForm(PipeClient client, bool screenshotMode = false)
@@ -37,7 +39,10 @@ internal sealed class DashboardForm : Form
         _client = client;
         Text = "Battery Monitor";
         MinimumSize = new Size(1024, 700);
-        Icon = AppIcon();
+        _ownIcon = LoadAppIcon();
+        Icon = _ownIcon ?? SystemIcons.Application;
+        // Minimized, the page is told it is hidden (document.hidden), so its refresh timers stop and cost no battery.
+        Resize += (_, _) => _web.Visible = WindowState != FormWindowState.Minimized;
         BackColor = Color.FromArgb(0xf6, 0xf4, 0xef);
         Controls.Add(_web);
 
@@ -261,7 +266,7 @@ internal sealed class DashboardForm : Form
             case "suspend":
             case "resume":
                 if (Int(args, "pid") is not int pid) return Error(id, "Missing pid.");
-                return Wrap(id, await _client.CallRawAsync(new PipeRequest(op, Pid: pid)));
+                return Wrap(id, await _client.CallRawAsync(new PipeRequest(op, Pid: pid, Name: Str(args, "name"))));
             default:
                 return Error(id, "Unknown op " + op);
         }
@@ -352,7 +357,7 @@ internal sealed class DashboardForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _web.Dispose(); lock (_sys) _sys.Dispose(); }
+        if (disposing) { _web.Dispose(); lock (_sys) _sys.Dispose(); _ownIcon?.Dispose(); }
         base.Dispose(disposing);
     }
 }

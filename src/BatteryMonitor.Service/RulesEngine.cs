@@ -49,6 +49,7 @@ public sealed class RulesEngine
     private readonly ISummarySource _summary;
     private readonly TimeZoneInfo _tz;
     private readonly UnusualDrain? _unusual;
+    private readonly RuleScope? _scope;
 
     private RulesConfig _cfg;
     private StuckRule _stuck;
@@ -64,8 +65,9 @@ public sealed class RulesEngine
     private bool _summaryDayLoaded;
 
     public RulesEngine(RulesConfig cfg, TimeSpan sampleInterval, IProcessControl pc, IMetaStore meta,
-        ISummarySource summary, TimeZoneInfo? tz = null, UnusualDrain? unusual = null)
+        ISummarySource summary, TimeZoneInfo? tz = null, UnusualDrain? unusual = null, RuleScope? scope = null)
     {
+        _scope = scope;
         _unusual = unusual;
         _interval = sampleInterval;
         _pc = pc;
@@ -203,6 +205,7 @@ public sealed class RulesEngine
             foreach (var h in sr.EvaluateHits(utc, named))
             {
                 if (_pc.ProtectedReason(h.Pid, h.Name) is not null) continue; // never act on a protected process
+                if (_scope is not null && !_scope.Allows(_cfg, h.Pid)) continue; // only the processes of whoever saved the rules
                 var r = _pc.Kill(h.Pid);
                 string msg = r.Ok
                     ? $"Stopped {h.Name} (PID {h.Pid}): it averaged {h.AvgCpu:0}% CPU for {rule.Minutes:0.#} min (rule: {rule.CpuPercent:0.#}%)."

@@ -11,6 +11,7 @@
 .PARAMETER WhatIf        Only print what would be done.
 .PARAMETER UserSid       Internal: SID of the user who started the install (passed on by the self-elevation).
 .PARAMETER Elevated      Internal: set on the elevated re-launch.
+.PARAMETER PublishHash   Internal: hash of publish\ taken before the UAC prompt; the elevated run refuses files that differ.
 #>
 [CmdletBinding()]
 param(
@@ -18,7 +19,8 @@ param(
     [switch]$ImportDevData,
     [switch]$WhatIf,
     [string]$UserSid,
-    [switch]$Elevated
+    [switch]$Elevated,
+    [string]$PublishHash
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +32,19 @@ $DataDir     = Join-Path $env:ProgramData 'BatteryMonitor'
 $ServiceExe  = Join-Path $InstallDir 'Service\BatteryMonitor.Service.exe'
 $TrayExe     = Join-Path $InstallDir 'Tray\BatteryMonitor.Tray.exe'
 $RunKeyPath  = 'Software\Microsoft\Windows\CurrentVersion\Run'
+
+# One SHA-256 over every file of publish\Service and publish\Tray (relative path + file hash, sorted).
+function Get-TreeHash([string]$Root) {
+    $lines = foreach ($part in 'Service', 'Tray') {
+        $dir = Join-Path $Root $part
+        Get-ChildItem $dir -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $_.FullName.Substring($Root.Length).TrimStart('\') + ':' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+        }
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+}
 
 function Act([string]$Description, [scriptblock]$Body) {
     if ($WhatIf) { Write-Host "[WhatIf] $Description"; return }
@@ -55,13 +70,19 @@ foreach ($exe in 'publish\Service\BatteryMonitor.Service.exe', 'publish\Tray\Bat
 # 2. Elevate once.
 if (-not $isAdmin -and -not $WhatIf) {
     Write-Host 'Administrator rights are needed. Asking once...'
+    # The build output is checked again after the elevated run has copied it, so a file swapped while the UAC prompt
+    # is open is refused instead of being installed to run as LocalSystem.
+    $hash = Get-TreeHash (Join-Path $repo 'publish')
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-NoBuild',
-                 '-UserSid', $UserSid, '-Elevated')
+                 '-UserSid', $UserSid, '-Elevated', '-PublishHash', $hash)
     if ($ImportDevData) { $argList += '-ImportDevData' }
     try {
-        Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs
+        # Wait, and pass on the elevated run's result: a failed install must not look like a success here.
+        $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Write-Host "The elevated install failed (exit $($p.ExitCode))." -ForegroundColor Red; exit $p.ExitCode }
     } catch {
         Write-Error 'Elevation was cancelled or failed; nothing was installed.'
+        exit 1
     }
     return
 }
@@ -72,9 +93,23 @@ try {
     $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($existing) { $summary.Add('Existing installation found: upgrading.') }
 
-    # 3. Stop the tray and the service so files can be replaced.
-    Act 'Stop the tray app if it is running' {
-        Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue | Stop-Process -Force
+    # 3. Copy the new files to a staging folder under Program Files (administrators only) and check them, before
+    #    anything running is touched: a failure here leaves the installed version working.
+    $staging = Join-Path $InstallDir '.staging'
+    Act "Copy publish\ to $staging and check it" {
+        if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $staging | Out-Null
+        foreach ($part in 'Service', 'Tray') { Copy-Item (Join-Path $repo "publish\$part") (Join-Path $staging $part) -Recurse -Force }
+        if ($PublishHash -and (Get-TreeHash $staging) -ne $PublishHash) {
+            Remove-Item $staging -Recurse -Force
+            throw 'The files in publish\ changed after the install started. Nothing was installed; run it again.'
+        }
+    }
+
+    # 4. Stop the tray and the service so files can be replaced.
+    Act 'Stop the tray app if it is running, and wait until it has exited' {
+        $tray = Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue
+        if ($tray) { $tray | Stop-Process -Force; $tray | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue }
     }
     if ($WhatIf -and -not $existing) { Write-Host '[WhatIf] (service not installed yet: nothing to stop)' }
     if ($existing) {
@@ -86,18 +121,25 @@ try {
         }
     }
 
-    # 4. Program files.
+    # 5. Program files: swap each folder in; on a failure the old folder is put back.
     foreach ($part in 'Service', 'Tray') {
-        $src = Join-Path $repo "publish\$part"
+        $src = Join-Path $staging $part
         $dst = Join-Path $InstallDir $part
-        Act "Copy $src\* to $dst (replacing old files)" {
-            if (Test-Path $dst) { Remove-Item (Join-Path $dst '*') -Recurse -Force }
-            New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item (Join-Path $src '*') $dst -Recurse -Force
+        $old = "$dst.old"
+        Act "Replace $dst with the checked files" {
+            if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+            if (Test-Path $dst) { Rename-Item $dst $old }
+            try { Move-Item $src $dst }
+            catch {
+                if ((Test-Path $old) -and -not (Test-Path $dst)) { Rename-Item $old $dst }
+                throw "Could not replace ${dst}: $($_.Exception.Message). The previous version was kept."
+            }
+            if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
+    Act "Remove $staging" { if (Test-Path $staging) { Remove-Item $staging -Recurse -Force } }
 
-    # 5. Data folder. The tray opens weekly report files directly, so the installing user gets read access.
+    # 6. Data folder. The tray opens weekly report files directly, so the installing user gets read access.
     Act "Create $DataDir (SYSTEM + Administrators full, user $UserSid read)" {
         New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
         & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${UserSid}:(OI)(CI)RX" | Out-Null
@@ -119,14 +161,14 @@ try {
         }
     }
 
-    # 6. Event log source (the service also tries to create it itself).
+    # 7. Event log source (the service also tries to create it itself).
     Act 'Register the Event Log source "BatteryMonitor" (Application log)' {
         if (-not [System.Diagnostics.EventLog]::SourceExists('BatteryMonitor')) {
             [System.Diagnostics.EventLog]::CreateEventSource('BatteryMonitor', 'Application')
         }
     }
 
-    # 7. Service.
+    # 8. Service.
     if ($existing) {
         Act "Update the $ServiceName service registration" {
             & sc.exe config $ServiceName binPath= "`"$ServiceExe`"" | Out-Null
@@ -165,7 +207,7 @@ try {
         Write-Host '   pipe answered.'
     }
 
-    # 8. Tray autostart for the installing user (their hive, even though this process may be elevated as another account).
+    # 9. Tray autostart for the installing user (their hive, even though this process may be elevated as another account).
     $runKey = "Registry::HKEY_USERS\$UserSid\$RunKeyPath"
     Act "Autostart the tray at sign-in: $runKey\BatteryMonitor" {
         if (-not (Test-Path "Registry::HKEY_USERS\$UserSid")) {
@@ -174,7 +216,7 @@ try {
         New-ItemProperty -Path $runKey -Name 'BatteryMonitor' -Value "`"$TrayExe`"" -PropertyType String -Force | Out-Null
     }
 
-    # 9. Start the tray without elevation: explorer.exe launches it with the shell's (normal) token.
+    # 10. Start the tray without elevation: explorer.exe launches it with the shell's (normal) token.
     Act 'Start the tray (non-elevated, via explorer.exe)' {
         Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList "`"$TrayExe`""
         Start-Sleep -Seconds 4

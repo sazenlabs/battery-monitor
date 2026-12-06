@@ -158,8 +158,13 @@ public sealed class WeeklyReportService
 
     public string Dir => _dir;
 
-    private DateTime ToUtc(DateTime localUnspecified) =>
-        TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localUnspecified, DateTimeKind.Unspecified), _tz);
+    /// <summary>Local wall time to UTC. A time skipped by a DST change (midnight in some zones) is moved an hour on.</summary>
+    private DateTime ToUtc(DateTime localUnspecified)
+    {
+        var t = DateTime.SpecifyKind(localUnspecified, DateTimeKind.Unspecified);
+        if (_tz.IsInvalidTime(t)) t = t.AddHours(1);
+        return TimeZoneInfo.ConvertTimeToUtc(t, _tz);
+    }
 
     /// <summary>
     /// Writes the report that is due now, once per week (tracked in meta). Called once an hour and on start. Returns the
@@ -173,8 +178,8 @@ public sealed class WeeklyReportService
         string path = Path.Combine(_dir, WeeklyReport.FileName(week));
         if (File.Exists(path)) { _db.SetMeta(WeeklyReport.MetaKey, key); return null; }
 
-        var data = Gather(week, nowUtc);
         _db.SetMeta(WeeklyReport.MetaKey, key); // first, so a failure below cannot repeat every hour
+        var data = Gather(week, nowUtc);
         if (data is null) return null;
 
         Directory.CreateDirectory(_dir);

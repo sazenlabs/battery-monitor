@@ -16,15 +16,30 @@ if (window.chrome?.webview) {
     m.ok ? p.res(m.data) : p.rej(new Error(m.error || 'failed'));
   });
 }
+// Ops that open a Windows file dialog wait for the user, so they have no timeout.
+const NO_TIMEOUT = new Set(['export_csv', 'pick_program']);
 function call(op, args = {}) {
   return new Promise((res, rej) => {
     if (!window.chrome?.webview) { rej(new Error('no_host')); return; }
     const id = ++seq;
     pending.set(id, { res, rej });
     chrome.webview.postMessage({ id, op, args });
-    setTimeout(() => { if (pending.delete(id)) rej(new Error('timeout')); }, 20000);
+    if (!NO_TIMEOUT.has(op)) setTimeout(() => { if (pending.delete(id)) rej(new Error('timeout')); }, 20000);
   });
 }
+/* Writes HTML only when it changed, so live regions are not re-announced on every redraw. */
+function setHtml(el, html) { if (el && el.innerHTML !== html) el.innerHTML = html; }
+/* Re-renders host's contents and puts keyboard focus back on the same control, found by its data attributes. */
+const FOCUS_KEYS = ['data-act', 'data-key', 'data-pid', 'data-t', 'data-yes', 'data-no', 'data-open', 'data-goto', 'data-prot'];
+function keepFocus(host, render) {
+  const a = document.activeElement;
+  const sel = a && host.contains(a) && a !== host
+    ? FOCUS_KEYS.filter(k => a.hasAttribute(k)).map(k => `[${k}="${CSS.escape(a.getAttribute(k))}"]`).join('') : '';
+  render();
+  if (sel) host.querySelector(sel)?.focus();
+}
+/* One polite live region for the results of actions (they appear inside tables that re-render). */
+function announce(msg) { const n = $('#announce'); if (n) { n.textContent = ''; setTimeout(() => { n.textContent = msg; }, 50); } }
 
 /* ---------- formatting ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -349,8 +364,8 @@ function updateTitle() {
   let hot = null;
   for (const p of S.temps || []) if (p.c != null && p.t >= a && p.t <= b && (!hot || p.c > hot.c)) hot = p;
   const cpuTxt = hot ? ` · CPU up to ${hot.c.toFixed(2)} °C at ${hm(hot.t)}` : '';
-  $('#sel-text').innerHTML = (whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
-    : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`) + cpuTxt;
+  setHtml($('#sel-text'), (whole ? '<b>Whole period</b>' + cov + (st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn` : '')
+    : `<b>${hm(a)} – ${hm(b)}</b>${cov}${net != null ? ` · ${net >= 0 ? net.toFixed(0) + '% net drain' : '+' + (-net).toFixed(0) + '% net gain'}` : ''}${st ? ` · ${fmtWh(st.drainedMwh + st.sleptMwh)} drawn${st.chargedMwh > 50 ? ` · +${fmtWh(st.chargedMwh)} charged` : ''}` : ''}`) + cpuTxt);
 }
 function periodTitle() {
   const [a, b] = S.dom;
@@ -402,9 +417,9 @@ function renderFastNote() {
   if (!r) { n.innerHTML = ''; return; }
   const apps = S.fastApps[r.key];
   const more = S.fast.length > 1 ? ` ${S.fast.length} fast stretches in this period; latest shown.` : '';
-  n.innerHTML = `<b>Fast drain ${hm(r.a)} – ${hm(r.b)}</b> · ${r.w.toFixed(0)} W average · −${r.drop.toFixed(0)}% in ${fmtDur((r.b - r.a) / 1000)}` +
+  setHtml(n, `<b>Fast drain ${hm(r.a)} – ${hm(r.b)}</b> · ${r.w.toFixed(0)} W average · −${r.drop.toFixed(0)}% in ${fmtDur((r.b - r.a) / 1000)}` +
     (apps ? (apps.length ? ` · mostly ${esc(apps.join(', '))}` : '') : ' · finding the apps…') +
-    `. <button class="link" id="fast-sel">Itemise this stretch</button>${more}`;
+    `. <button class="link" id="fast-sel">Itemise this stretch</button>${more}`);
   $('#fast-sel').onclick = () => { S.sel = [r.a, r.b]; applySel(); };
 }
 const fastAt = t => S.fast.find(r => r.a <= t && t <= r.b);
@@ -602,6 +617,7 @@ bsvg.addEventListener('pointerup', e => {
   }
   if (S.sel) applySel();
 });
+['pointercancel', 'lostpointercapture'].forEach(ev => bsvg.addEventListener(ev, () => { drag = null; }));
 function applySel() { S.confirm = null; updateTitle(); drawBal(); loadItems().catch(e => showError('#st-error', e, () => loadItems())); }
 $('#sel-reset').onclick = () => { S.sel = null; applySel(); };
 bsvg.tabIndex = 0;
@@ -695,7 +711,7 @@ function renderStmt() {
   if (rdiff) h += `<tr class="sub"><td class="name">Rounding</td><td></td><td></td><td class="r">${rdiff > 0 ? '+' : '−'}${Math.abs(rdiff).toFixed(1)} Wh</td><td></td><td></td><td></td></tr>`;
   if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
   h += `<tr class="tot"><td>Total drawn from battery (measured)</td><td></td><td></td><td class="r">${totR.toFixed(1)} Wh</td><td class="r">100%</td><td class="r">${totPts == null ? '–' : '−' + totPts.toFixed(totPts >= 10 ? 0 : 1) + '%'}</td><td></td></tr>`;
-  tb.innerHTML = h;
+  keepFocus(tb, () => { tb.innerHTML = h; });
 }
 
 /* Whether a statement app still runs, from a live process list under 90 s old (else unknown: neither flag). */
@@ -748,7 +764,7 @@ function renderStmtCpu(lines, st, flagged) {
   }
   if (st.chargedMwh >= 50) h += `<tr class="credit"><td>Charged from the wall</td><td></td><td></td><td class="r">+${fmtWh(st.chargedMwh)}</td><td></td><td></td><td></td></tr>`;
   h += `<tr class="tot"><td>Total CPU time</td><td></td><td class="r">${fmtDur(total)}</td><td class="r">${hasChip ? '≈ ' + fmtWh(chipTot) + ' chip' : '0.0 Wh'}</td><td class="r">100%</td><td class="r">–</td><td></td></tr>`;
-  tb.innerHTML = h;
+  keepFocus(tb, () => { tb.innerHTML = h; });
 }
 
 function renderSpanBox() {
@@ -768,23 +784,29 @@ function renderSpanBox() {
 /* ---------- inline confirm and actions (shared by both tables) ---------- */
 function confirmRow(cols) {
   const c = S.confirm;
-  return `<tr class="confirm"><td colspan="${cols}"><div class="box" style="border:0;background:none;padding:0"><span>Stop <b>${esc(c.name)}</b> (${c.pids.length === 1 ? 'PID ' + c.pids[0] : 'running now: PIDs ' + c.pids.join(', ')})? Anything unsaved in it is lost. It can't be undone.</span><button class="btn kill" style="margin-left:0" data-yes>Stop process</button><button class="btn" data-no>Cancel</button></div></td></tr>`;
+  const ids = c.pids.map(x => x.pid);
+  return `<tr class="confirm"><td colspan="${cols}"><div class="box" style="border:0;background:none;padding:0"><span>Stop <b>${esc(c.name)}</b> (${ids.length === 1 ? 'PID ' + ids[0] : 'running now: PIDs ' + ids.join(', ')})? Anything unsaved in it is lost. It can't be undone.</span><button class="btn kill" style="margin-left:0" data-yes>Stop process</button><button class="btn" data-no>Cancel</button></div></td></tr>`;
 }
+/* The targets as {pid, name}: the name goes with each action, so a PID reused by another program is refused. */
 async function pidsFor(t) {
-  if (t.pid) return [t.pid];
+  if (t.pid) {
+    const p = (S.procs || []).find(x => x.pid === t.pid);
+    return [{ pid: t.pid, name: p ? p.name : null }];
+  }
   const r = await call('processes_now');
   S.procs = r.processes; S.procsAt = Date.now();
-  return r.processes.filter(p => p.name.toLowerCase() === t.key).map(p => p.pid);
+  return r.processes.filter(p => p.name.toLowerCase() === t.key).map(p => ({ pid: p.pid, name: p.name }));
 }
 function flash(key, msg, bad) {
   S.done[key] = { msg, bad };
+  announce(msg);
   rerender();
   setTimeout(() => { delete S.done[key]; rerender(); }, 8000);
 }
 const ENDED = /has already ended/;
 async function runAct(act, pids) {
   const res = [];
-  for (const pid of pids) res.push(await call(act, { pid }));
+  for (const t of pids) res.push(await call(act, t.name ? { pid: t.pid, name: t.name } : { pid: t.pid }));
   if (pids.length === 1) return { ok: res[0].ok, msg: ENDED.test(res[0].message) ? 'It had already ended' : res[0].message };
   const ok = res.filter(r => r.ok).length, ended = res.filter(r => !r.ok && ENDED.test(r.message)).length;
   const bad = res.find(r => !r.ok && !ENDED.test(r.message));
@@ -808,6 +830,7 @@ async function onAct(scope, el) {
 }
 async function onYes() {
   const c = S.confirm; S.confirm = null;
+  if (!c) return; // a second click on Stop process after the first one
   try {
     const r = await runAct('kill', c.pids);
     flash(c.key, r.msg, !r.ok);
@@ -859,7 +882,14 @@ function setProtSets(r) {
   S.prot = new Set([...S.protBuilt, ...S.protUser]);
 }
 /* Adds or removes one program on the user's protected list and saves the rules straight away. */
-async function setProtected(exe, on, flashKey) {
+let protQueue = Promise.resolve();
+function setProtected(exe, on, flashKey) {
+  // One at a time: each change reads the rules and writes them back, so two quick clicks must not overlap.
+  const run = protQueue.then(() => setProtectedNow(exe, on, flashKey));
+  protQueue = run.catch(() => {});
+  return run;
+}
+async function setProtectedNow(exe, on, flashKey) {
   const n = normProt(exe);
   try {
     const r = await call('rules_get');
@@ -950,7 +980,7 @@ function renderApps() {
       if (S.confirm?.scope === 'apps' && S.confirm.key === 'p' + p.pid) h += confirmRow(7);
     }
   }
-  $('#ap-body').innerHTML = h;
+  { const host = $('#ap-body'); keepFocus(host, () => { host.innerHTML = h; }); }
   $('#ap-empty').hidden = gs.length > 0;
   const at = S.procsUpd ? new Date(S.procsUpd).toLocaleTimeString('en-GB') : '';
   $('#ap-live').innerHTML = `<span class="dot ap-dot"></span>Live · ${all.length} processes running · sampled ${at}, refreshes every 10 s${S.status?.onAc ? (all.some(p => p.chipMw > 0) ? " · on AC, so Power now is each app's share of the CPU chip's power (est.)" : ' · on AC, so Power now is not measured per process') : ''}`;
@@ -1315,6 +1345,7 @@ sgsvg.addEventListener('pointermove', e => {
   const t = sgtAt(e);
   if (Math.abs(t - sgDrag) >= SNAP()) { sgMoved = true; S.sgSel = [Math.min(sgDrag, t), Math.max(sgDrag, t)]; drawSg(); }
 });
+['pointercancel', 'lostpointercapture'].forEach(ev => sgsvg.addEventListener(ev, () => { sgDrag = null; }));
 sgsvg.addEventListener('pointerup', () => {
   if (sgDrag === null) return;
   sgDrag = null;
@@ -1344,8 +1375,8 @@ function sgSelText() {
   const st = S.sgStmt; if (!st) return;
   const [a, b] = S.sgSel || [S.dom[0], S.end];
   const net = st.drives.reduce((p, d) => p + (d.endUsed - d.startUsed), 0);
-  $('#sg-sel-text').innerHTML = `<b>${S.sgSel ? `${hm(a)} – ${hm(b)}` : 'Whole period'}</b> · all drives ${fmtDelta(net)}` +
-    st.drives.map(d => ` · ${esc(d.drive)} ${fmtDelta(d.endUsed - d.startUsed)}`).join('');
+  setHtml($('#sg-sel-text'), `<b>${S.sgSel ? `${hm(a)} – ${hm(b)}` : 'Whole period'}</b> · all drives ${fmtDelta(net)}` +
+    st.drives.map(d => ` · ${esc(d.drive)} ${fmtDelta(d.endUsed - d.startUsed)}`).join(''));
   $('#sg-sel-reset').hidden = !S.sgSel;
 }
 $('#sg-sel-reset').onclick = () => { S.sgSel = null; drawSg(); loadSgItems(); };
@@ -2172,15 +2203,17 @@ window.bm = { show, call, select: (a, b) => { S.sel = [a, b]; applySel(); }, rea
   loadProt();
   refreshLive().finally(() => { loaded.live = true; if (S.view === 'statement') drawBal(); });
   if (S.view === 'statement') loadStatement(true);
-  setInterval(refreshLive, 10000);
+  const every = (fn, ms) => setInterval(() => { if (!document.hidden) fn(); }, ms);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLive(); });
+  every(refreshLive, 10000);
   nowTempTick(); setInterval(nowTempTick, 2000);
   const navTick = () => call('health').then(h => { S.he = h; navHealth(); }).catch(() => {});
-  navTick(); setInterval(navTick, 600000);
-  setInterval(() => { if (S.view === 'statement' && isLive() && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
-  setInterval(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
+  navTick(); every(navTick, 600000);
+  every(() => { if (S.view === 'statement' && isLive() && !S.sel && drag === null && !S.confirm && !S.loadingStmt) loadStatement(false); }, 30000);
+  every(() => { if (S.view === 'apps' && !S.confirm) loadProcs(false); }, 10000);
   setInterval(sysTick, 2000);
   setInterval(storageTick, 2000);
-  setInterval(() => { if (S.view === 'storage' && isLive() && !S.sgSel && sgDrag === null) loadStorageChart(false); }, 30000);
+  every(() => { if (S.view === 'storage' && isLive() && !S.sgSel && sgDrag === null) loadStorageChart(false); }, 30000);
   if (S.view === 'apps') sysTick();
-  setInterval(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
+  every(() => { if (S.view === 'charging' && S.ch) loadCharging(false); if (S.view === 'rules' && S.ru && !ruDirty() && !document.activeElement?.closest?.('#v-rules')) loadRules(false); }, 10000);
 })();

@@ -151,7 +151,7 @@ public sealed class PowerEvents
     internal static DateTime? ReadHibernatedAt(DateTime fromUtc, DateTime toUtc)
     {
         string q = "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=42 and TimeCreated[@SystemTime>='"
-            + fromUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "' and @SystemTime<='" + toUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "']]]";
+            + fromUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture) + "' and @SystemTime<='" + toUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture) + "']]]";
         using var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(
             new System.Diagnostics.Eventing.Reader.EventLogQuery("System", System.Diagnostics.Eventing.Reader.PathType.LogName, q));
         for (var e = reader.ReadEvent(); e is not null; e = reader.ReadEvent())

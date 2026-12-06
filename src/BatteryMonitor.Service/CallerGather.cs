@@ -13,14 +13,8 @@ internal static class CallerGather
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ProcessIdToSessionId(uint pid, out uint session);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint pid);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
-    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr buf, int len, out int ret);
 
-    private const uint QueryLimited = 0x1000;
-    private const uint TokenQuery = 0x0008;
     private const uint NoSession = 0xFFFFFFFF;
 
     /// <summary>Never throws. On any failure the caller gets the least privilege (no SID, not console, not admin).</summary>
@@ -28,7 +22,7 @@ internal static class CallerGather
     {
         try
         {
-            string? sid = null; bool admin = false, remote = false;
+            string? sid = null; bool admin = false, remote = false; int integrity = 0x1000;
             pipe.RunAsClient(() =>
             {
                 using var id = WindowsIdentity.GetCurrent();
@@ -36,8 +30,9 @@ internal static class CallerGather
                 var network = new SecurityIdentifier(WellKnownSidType.NetworkSid, null);
                 remote = id.Groups?.Contains(network) == true;
                 admin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                integrity = BatteryMonitor.Shared.ProcessOwner.IntegrityRid(id.Token) ?? 0x1000; // unknown: treat as low
             });
-            if (remote || sid is null) return new CallerInfo(!remote, sid, false, false);
+            if (remote || sid is null) return new CallerInfo(!remote, sid, false, false, integrity);
 
             uint console = WTSGetActiveConsoleSessionId();
             bool consoleUser = false;
@@ -47,9 +42,16 @@ internal static class CallerGather
                 var consoleSid = ConsoleUserSid(console);
                 consoleUser = consoleSid is not null && string.Equals(consoleSid, sid, StringComparison.OrdinalIgnoreCase);
             }
-            return new CallerInfo(true, sid, consoleUser, admin);
+            return new CallerInfo(true, sid, consoleUser, admin, integrity);
         }
         catch { return new CallerInfo(true, null, false, false); }
+    }
+
+    /// <summary>SID of the user signed in at the active console, or null.</summary>
+    public static string? ConsoleUserSid()
+    {
+        uint console = WTSGetActiveConsoleSessionId();
+        return console == NoSession ? null : ConsoleUserSid(console);
     }
 
     /// <summary>SID of the user signed in at the console, or null.</summary>
@@ -67,28 +69,5 @@ internal static class CallerGather
     }
 
     /// <summary>Owner SID of a process, or null when it cannot be read.</summary>
-    public static string? OwnerSid(int pid)
-    {
-        IntPtr proc = OpenProcess(QueryLimited, false, pid);
-        if (proc == IntPtr.Zero) return null;
-        try
-        {
-            if (!OpenProcessToken(proc, TokenQuery, out var token)) return null;
-            try
-            {
-                GetTokenInformation(token, 1 /* TokenUser */, IntPtr.Zero, 0, out int len);
-                if (len <= 0) return null;
-                var buf = Marshal.AllocHGlobal(len);
-                try
-                {
-                    if (!GetTokenInformation(token, 1, buf, len, out _)) return null;
-                    return new SecurityIdentifier(Marshal.ReadIntPtr(buf)).Value;
-                }
-                finally { Marshal.FreeHGlobal(buf); }
-            }
-            finally { CloseHandle(token); }
-        }
-        catch { return null; }
-        finally { CloseHandle(proc); }
-    }
+    public static string? OwnerSid(int pid) => BatteryMonitor.Shared.ProcessOwner.OwnerSid(pid);
 }

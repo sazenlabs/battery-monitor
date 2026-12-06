@@ -82,6 +82,8 @@ public sealed class HealthService
     {
         var path = Path.Combine(Paths.DataDir, "batteryreport.xml");
         Directory.CreateDirectory(Paths.DataDir);
+        // A report left from an earlier run must never be read as today's.
+        try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         var psi = new ProcessStartInfo("powercfg.exe")
         {
             RedirectStandardOutput = true,
@@ -99,6 +101,6 @@ public sealed class HealthService
             try { p.Kill(entireProcessTree: true); } catch { /* already gone */ }
             return null;
         }
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        return p.ExitCode == 0 && File.Exists(path) ? File.ReadAllText(path) : null;
     }
 }

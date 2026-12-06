@@ -11,7 +11,7 @@
   --focus:#2d6a4f; --heat:#a8641a;
   --sel:rgba(45,106,79,.12);
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
-  --t-xs:12px;--t-sm:13px;--t-md:14px;--t-lg:16px;--t-xl:20px;--t-2xl:28px;--t-3xl:56px;
+  --t-xs:12px;--t-sm:13px;--t-md:14px;--t-lg:16px;--t-xl:20px;--t-2xl:28px;--t-fig:40px;--t-3xl:56px;
   color-scheme:light;
 }
 :root[data-theme="dark"]{
@@ -48,7 +48,7 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .top-r{display:flex;align-items:center;gap:var(--s3);font-size:var(--t-xs);color:var(--ink-3)}
 .live{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--credit)}
-.ghost{white-space:nowrap;border:1px solid var(--leader);padding:5px 10px;font-size:var(--t-xs);color:var(--ink-2);display:inline-flex;gap:6px;align-items:center}
+.ghost{white-space:nowrap;border:1px solid var(--ink-3);padding:5px 10px;font-size:var(--t-xs);color:var(--ink-2);display:inline-flex;gap:6px;align-items:center}
 .ghost:hover{border-color:var(--ink);color:var(--ink)}
 
 /* layout */
@@ -98,7 +98,7 @@ td.r{white-space:nowrap}
 .tog svg{align-self:center}
 .tog svg{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
 .tog[aria-expanded="true"] svg{transform:rotate(90deg)}
-.tag{font-size:11px;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--leader);padding:0 5px;color:var(--ink-2);white-space:nowrap;font-weight:500}
+.tag{font-size:var(--t-xs);letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--leader);padding:0 5px;color:var(--ink-2);white-space:nowrap;font-weight:500}
 .tag.hid{border-style:dashed}
 .tag.svc{border-color:var(--ink-3)}
 .tag.elev{border-color:var(--debit);color:var(--debit-ink)}
@@ -117,10 +117,10 @@ tr.flag .shbar{background:var(--debit)}
 .btn.pri{background:var(--ink);color:var(--paper)}
 .btn.pri:hover{background:var(--ink-2)}
 .btn.kill{border-color:var(--debit);color:var(--debit-ink)}
-#stmt tr:not(.flag) .acts{opacity:0;transition:opacity .15s}
+#stmt tr:not(.flag) .acts{opacity:.55;transition:opacity .15s}
 td.tags{white-space:nowrap}
 #stmt tr:not(.flag):hover .acts,#stmt tr:not(.flag):focus-within .acts{opacity:1}
-.btn.kill:hover,.btn.kill:focus-visible{background:var(--debit-ink);color:#fff}
+.btn.kill:hover,.btn.kill:focus-visible{background:var(--debit-ink);color:var(--paper)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .confirm td{background:var(--sheet);border-bottom:1px solid var(--rule)}
 .confirm .box{display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;font-size:var(--t-sm);padding:4px 0}
@@ -158,7 +158,7 @@ aside{display:flex;flex-direction:column;gap:var(--s5)}
 /* charts in a grid2 never draw wider than their 520-unit design, so their 11 px labels stay 11 px; left-aligned when stacked */
 .grid2 svg{max-width:560px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:0 var(--s4)}
-.figure{font-size:40px;font-weight:600;letter-spacing:-.02em;font-stretch:88%;line-height:1.05}
+.figure{font-size:var(--t-fig);font-weight:600;letter-spacing:-.02em;font-stretch:88%;line-height:1.05}
 .switch{width:36px;height:20px;border:1px solid var(--rule);position:relative;display:inline-block;flex:none}
 .switch i{position:absolute;top:2px;left:2px;width:14px;height:14px;background:var(--ink-3);transition:transform .16s cubic-bezier(.2,.8,.2,1)}
 .switch[aria-checked="true"]{background:var(--credit-wash);border-color:var(--credit)}
@@ -348,7 +348,7 @@ h3.sub-cap{font-size:var(--t-xs);letter-spacing:.07em;color:var(--ink-2);font-we
 .pk-foot{display:flex;justify-content:space-between;align-items:center;margin-top:var(--s3);gap:var(--s3)}
 .pk-name .meta{font-size:var(--t-xs);color:var(--ink-3)}
 .seg.step button{min-width:34px;padding:4px 10px}
-.seg.step #st-prev,.seg.step #st-next{font-size:18px;line-height:1}
+.seg.step #st-prev,.seg.step #st-next{font-size:var(--t-xl);line-height:1}
 .seg button:disabled{color:var(--ink-3);cursor:default;background:none}
 .pick-range label{display:inline-flex;gap:6px;align-items:center;font-size:var(--t-sm);color:var(--ink-2)}
 .pick-range input{font:inherit;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper);border:1px solid var(--rule);padding:4px 6px}

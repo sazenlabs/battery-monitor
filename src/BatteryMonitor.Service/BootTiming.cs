@@ -31,9 +31,12 @@ public static class BootTiming
         return dto.ServicesSeconds is null && dto.SignInSeconds is null ? null : dto;
     }
 
+    /// <summary>Event log XPath time: invariant culture, so the calendar and time separator are always ISO.</summary>
+    private static string Xp(DateTime utc) => utc.ToString("yyyy-MM-ddTHH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
+
     private static DateTime? First(string provider, int id, DateTime fromUtc, DateTime toUtc)
     {
-        string q = $"*[System[Provider[@Name='{provider}'] and EventID={id} and TimeCreated[@SystemTime>='{fromUtc:yyyy-MM-ddTHH:mm:ss.fff}Z' and @SystemTime<='{toUtc:yyyy-MM-ddTHH:mm:ss.fff}Z']]]";
+        string q = $"*[System[Provider[@Name='{provider}'] and EventID={id} and TimeCreated[@SystemTime>='{Xp(fromUtc)}Z' and @SystemTime<='{Xp(toUtc)}Z']]]";
         using var reader = new EventLogReader(new EventLogQuery("System", PathType.LogName, q));
         DateTime? best = null;
         for (var e = reader.ReadEvent(); e is not null; e = reader.ReadEvent())

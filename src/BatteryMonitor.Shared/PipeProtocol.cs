@@ -109,9 +109,10 @@ public sealed class PipeClient
     public Task<TopDto?> TopAsync(int n = 5, CancellationToken ct = default) =>
         CallAsync<TopDto>(new PipeRequest("top", N: n), ct);
 
-    public Task<ActionResultDto> KillAsync(int pid, CancellationToken ct = default) => ActionAsync("kill", pid, ct);
-    public Task<ActionResultDto> SuspendAsync(int pid, CancellationToken ct = default) => ActionAsync("suspend", pid, ct);
-    public Task<ActionResultDto> ResumeAsync(int pid, CancellationToken ct = default) => ActionAsync("resume", pid, ct);
+    /// <param name="name">The program the user saw for this PID: the service refuses if the PID now belongs to another one.</param>
+    public Task<ActionResultDto> KillAsync(int pid, string? name = null, CancellationToken ct = default) => ActionAsync("kill", pid, name, ct);
+    public Task<ActionResultDto> SuspendAsync(int pid, string? name = null, CancellationToken ct = default) => ActionAsync("suspend", pid, name, ct);
+    public Task<ActionResultDto> ResumeAsync(int pid, string? name = null, CancellationToken ct = default) => ActionAsync("resume", pid, name, ct);
 
     public Task<List<AlertDto>?> AlertsAsync(DateTime sinceUtc, CancellationToken ct = default) =>
         CallAsync<List<AlertDto>>(new PipeRequest("alerts", SinceUtc: sinceUtc), ct);
@@ -159,8 +160,8 @@ public sealed class PipeClient
     /// <summary>Sends a request and returns the raw JSON response line, or null when the service is not running.</summary>
     public Task<string?> CallRawAsync(PipeRequest req, CancellationToken ct = default) => RawAsync(req, ct);
 
-    private async Task<ActionResultDto> ActionAsync(string op, int pid, CancellationToken ct) =>
-        await CallAsync<ActionResultDto>(new PipeRequest(op, Pid: pid), ct).ConfigureAwait(false)
+    private async Task<ActionResultDto> ActionAsync(string op, int pid, string? name, CancellationToken ct) =>
+        await CallAsync<ActionResultDto>(new PipeRequest(op, Pid: pid, Name: name), ct).ConfigureAwait(false)
         ?? new ActionResultDto(false, "Battery Monitor service is not running.");
 
     private async Task<T?> CallAsync<T>(PipeRequest req, CancellationToken ct) where T : class
@@ -175,8 +176,12 @@ public sealed class PipeClient
     {
         try
         {
-            await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            // Identification only: the service needs to know who is calling, never to act as the caller.
+            await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
+                System.Security.Principal.TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
+            // Another process may have taken the pipe name before the service started: talk only to the real service.
+            if (!ProcessOwner.IsTrustedServer(pipe)) return null;
 
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(req, PipeProtocol.Json) + "\n");
             await pipe.WriteAsync(bytes, ct).ConfigureAwait(false);
