@@ -62,6 +62,13 @@ const errText = e => e?.message === 'service_unavailable' ? 'The Battery Monitor
   : e?.message === 'no_host' ? 'This page only works inside the Battery Monitor window.'
   : e?.message === 'timeout' ? 'The service did not answer in time.' : 'Something went wrong: ' + (e?.message || 'unknown error') + '.';
 
+/* The service answers a failed request with {ok:false,message}; an alert list must be an array. */
+function alertList(al) {
+  if (al == null) return [];
+  if (Array.isArray(al)) return al;
+  throw new Error(al.message || 'The service could not list alerts');
+}
+
 /* ---------- state ---------- */
 const S = {
   view: 'statement', range: 'day', anchor: null, len: 12 * 3600e3, fast: [], fastApps: {}, dom: [0, 1], now: Date.now(), end: Date.now(),
@@ -107,7 +114,8 @@ $$('.nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 async function refreshLive() {
   try {
     const [st, al] = await Promise.all([call('status'), call('alerts', { sinceUtc: iso(Date.now() - 24 * 3600e3) })]);
-    S.status = st; S.alerts = al || [];
+    S.status = st;
+    try { S.alerts = alertList(al); } catch { S.alerts = []; } // alerts are secondary: don't blank the dashboard if they are refused
     renderLive(null);
   } catch (e) {
     S.status = null;
@@ -1509,7 +1517,7 @@ async function loadRules(initial) {
   try {
     const [r, al] = await Promise.all([call('rules_get'), call('alerts', { sinceUtc: iso(Date.now() - 7 * 86400e3) })]);
     S.rules = r;
-    S.ruAlerts = al || [];
+    S.ruAlerts = alertList(al);
     const keep = S.ru && ruDirty();
     setProtSets(r);
     S.ru = { saved: r.config, saver: r.saver, builtin: r.builtInProtected, errors: keep ? S.ru.errors : {}, draft: keep ? S.ru.draft : clone(r.config) };
