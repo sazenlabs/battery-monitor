@@ -40,10 +40,13 @@ public sealed class PathPrivacy
         return new PathPrivacy(root, own);
     }
 
-    /// <summary>False for a path inside another user's profile folder.</summary>
+    /// <summary>False for a path inside another user's profile folder, or one not written as a drive-letter path.</summary>
     public bool Shows(string? path)
     {
         if (string.IsNullOrEmpty(path)) return true;
+        // Only "X:\..." paths can be compared with the profiles folder. Any other form (\Device\HarddiskVolumeN\...,
+        // \\?\Volume{...}\..., UNC) might point inside a profile, so it is hidden.
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\') return false;
         var p = path.TrimEnd('\\') + "\\";
         if (!p.StartsWith(_profilesRoot, StringComparison.OrdinalIgnoreCase)) return true;
         if (p.Length == _profilesRoot.Length) return true; // the profiles folder itself

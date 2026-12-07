@@ -13,14 +13,19 @@ public sealed class RuleScope
 {
     private readonly Func<int, string?> _ownerOf;
     private readonly Func<string?> _consoleSid;
+    private readonly Func<int, int?> _integrityOf;
 
-    public RuleScope(Func<int, string?> ownerOf, Func<string?> consoleSid)
+    /// <summary>Medium integrity: what a normal (non-elevated) program runs at.</summary>
+    public const int MediumIntegrity = 0x2000;
+
+    public RuleScope(Func<int, string?> ownerOf, Func<string?> consoleSid, Func<int, int?>? integrityOf = null)
     {
         _ownerOf = ownerOf;
         _consoleSid = consoleSid;
+        _integrityOf = integrityOf ?? (_ => MediumIntegrity);
     }
 
-    public static RuleScope System() => new(CallerGather.OwnerSid, CallerGather.ConsoleUserSid);
+    public static RuleScope System() => new(CallerGather.OwnerSid, CallerGather.ConsoleUserSid, ProcessOwner.IntegrityOf);
 
     /// <summary>True when the rules in <paramref name="cfg"/> may act on <paramref name="pid"/>.</summary>
     public bool Allows(RulesConfig cfg, int pid)
@@ -29,6 +34,10 @@ public sealed class RuleScope
         var sid = cfg.ActsForSid ?? _consoleSid();
         if (string.IsNullOrEmpty(sid)) return false;
         var owner = _ownerOf(pid);
-        return owner is not null && string.Equals(owner, sid, StringComparison.OrdinalIgnoreCase);
+        if (owner is null || !string.Equals(owner, sid, StringComparison.OrdinalIgnoreCase)) return false;
+        // Same rule as the manual kill: never act for a non-elevated saver on a process running above its level
+        // (the same user's elevated programs). Unknown integrity is refused.
+        var level = _integrityOf(pid);
+        return level is not null && level <= (cfg.ActsForIntegrity ?? MediumIntegrity);
     }
 }

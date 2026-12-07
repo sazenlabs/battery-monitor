@@ -111,7 +111,28 @@ public sealed class PipeServer : BackgroundService
         var response = line is null ? Ser(new ActionResultDto(false, "Request too large.")) : Handle(line, CallerGather.Of(pipe));
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), timeout.Token).ConfigureAwait(false);
         await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
-        try { pipe.WaitForPipeDrain(); } catch (IOException) { }
+        await DrainAsync(pipe, DrainTimeout, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>How long the client gets to read the reply and close its end.</summary>
+    internal static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Waits until the client has read the reply and closed its end, at most <paramref name="limit"/>. Disconnecting
+    /// earlier would discard a reply the client has not read yet. WaitForPipeDrain cannot be cancelled, so a client that
+    /// never read would hold this worker for ever; a cancellable read that ends when the client closes is used instead.
+    /// </summary>
+    internal static async Task DrainAsync(Stream pipe, TimeSpan limit, CancellationToken ct)
+    {
+        using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        drain.CancelAfter(limit);
+        try
+        {
+            var one = new byte[1];
+            while (await pipe.ReadAsync(one, drain.Token).ConfigureAwait(false) > 0) { } // anything more is ignored
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        catch (IOException) { } // the client closed: the reply was read
     }
 
     /// <summary>Reads one UTF-8 line (without the newline). Null when it is longer than <paramref name="max"/> bytes.</summary>
@@ -302,6 +323,7 @@ public sealed class PipeServer : BackgroundService
         // Whose processes the rules may act on comes from who saved them, never from the request.
         req.Rules.ActsForAnyone = caller.IsElevatedAdmin;
         req.Rules.ActsForSid = caller.IsElevatedAdmin ? null : caller.Sid;
+        req.Rules.ActsForIntegrity = caller.IsElevatedAdmin ? null : caller.IntegrityRid;
         var (ok, errors, config) = _rules.Set(req.Rules);
         if (ok) _log.LogInformation("Rules updated over the pipe");
         return Ser(new RulesSetDto(ok, errors, config));

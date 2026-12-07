@@ -57,6 +57,13 @@ public sealed class RulesConfig
     /// <summary>Set by the service: the rules were saved by an elevated administrator, so they may act on any process.</summary>
     public bool ActsForAnyone { get; set; }
 
+    /// <summary>
+    /// Set by the service: the integrity level (0x2000 medium, 0x3000 high) of the process that saved the rules. They act
+    /// only on processes at or below it, so a non-elevated save cannot stop the same user's elevated programs. Null in
+    /// older files and for an elevated administrator's save (then: medium, or any for an administrator).
+    /// </summary>
+    public int? ActsForIntegrity { get; set; }
+
     /// <summary>Protected by default but removable: they were built in until 2026-12-04.</summary>
     public static readonly string[] DefaultProtected = ["claude.exe", "rclone.exe"];
 
@@ -94,6 +101,7 @@ public sealed class RulesConfig
             ProtectedVersion = 1,
             ActsForSid = ActsForSid,
             ActsForAnyone = ActsForAnyone,
+            ActsForIntegrity = ActsForIntegrity,
         };
 
         if (ParseTime(DailySummaryTime) is { } t)

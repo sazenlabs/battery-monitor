@@ -10,7 +10,8 @@ public static class DisplayNames
 
     public static string Resolve(string? path, string exeName)
     {
-        if (!string.IsNullOrEmpty(path))
+        // Only local files are opened: the service runs as SYSTEM, and a network path would send it to that server.
+        if (!string.IsNullOrEmpty(path) && LocalPath.IsLocal(path))
         {
             var found = Cache.GetOrAdd(path, static p =>
             {

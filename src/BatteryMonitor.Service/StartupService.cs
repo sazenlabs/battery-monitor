@@ -113,6 +113,10 @@ public sealed class StartupService
             var change = _db.StartupChange(cid);
             if (change is null) return new(false, "That change was not found.", null);
             if (change.UndoneUtc is not null) return new(false, "That change was already undone.", null);
+            // Undo writes as SYSTEM too, so it gets the same allow-list as a change: a row in data.db (which an import
+            // could have brought in) must not set a Windows or protected service or task.
+            if (!StartupId.IsUserScope(change.ItemId) && !IsListed(change.ItemId))
+                return new(false, "That item is not on the Startup list, so it can't be changed here.", null);
             var r = _manager.Restore(change);
             if (r.Ok) { _db.MarkStartupUndone(cid, _now()); _machineCache = null; }
             return new(r.Ok, r.Message, null);

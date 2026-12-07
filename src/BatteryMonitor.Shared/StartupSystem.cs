@@ -63,7 +63,8 @@ public sealed class SystemStartupSource : IStartupSource
     {
         if (string.IsNullOrEmpty(exePath)) return null;
         var stem = StartupCommand.ExeStem(exePath) ?? exePath;
-        return DisplayNames.Resolve(File.Exists(exePath) ? exePath : null, stem);
+        // A task's action path can be set by any user; a network path is never opened as SYSTEM.
+        return DisplayNames.Resolve(LocalPath.IsLocal(exePath) && File.Exists(exePath) ? exePath : null, stem);
     }
 
     private static string Nice(string name, string? label) => !string.IsNullOrWhiteSpace(label) && !label.Equals(name, StringComparison.OrdinalIgnoreCase) && label.Length <= 48 ? label : name;

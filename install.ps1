@@ -37,13 +37,58 @@ $RunKeyPath  = 'Software\Microsoft\Windows\CurrentVersion\Run'
 function Get-TreeHash([string]$Root) {
     $lines = foreach ($part in 'Service', 'Tray') {
         $dir = Join-Path $Root $part
-        Get-ChildItem $dir -Recurse -File | Sort-Object FullName | ForEach-Object {
+        # -Force: hidden and system files are hashed too (Copy-Item copies them).
+        Get-ChildItem $dir -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
             $_.FullName.Substring($Root.Length).TrimStart('\') + ':' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash
         }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+}
+
+# Paths under $Root (and $Root itself) that someone other than this user, SYSTEM, Administrators or TrustedInstaller
+# can change. The install runs files from this folder as administrator and LocalSystem, so another user who can write
+# here could take over the machine. Returns "path: who" lines; empty when only trusted accounts can write.
+function Get-ForeignWriters([string]$Root, [string[]]$Items, [string]$UserSid) {
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0', $UserSid)
+    # Write data, append, write EA/attributes, delete child, delete, write DAC, take ownership, generic all/write.
+    $mask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    $paths = @($Root)
+    foreach ($i in $Items) {
+        $p = Join-Path $Root $i
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $paths += $p
+        if ((Get-Item -LiteralPath $p -Force).PSIsContainer) {
+            $paths += Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -notmatch '\\(bin|obj)(\\|$)' } | ForEach-Object FullName
+        }
+    }
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $paths) {
+        $acl = Get-Acl -LiteralPath $p
+        $owner = try { (New-Object Security.Principal.NTAccount $acl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $acl.Owner }
+        if ($trusted -notcontains $owner) { $found.Add("${p}: owner $($acl.Owner)") }
+        foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($r.AccessControlType -ne 'Allow') { continue }
+            if (([int64]$r.FileSystemRights -band $mask) -eq 0) { continue }
+            if ($trusted -contains $r.IdentityReference.Value) { continue }
+            $name = try { $r.IdentityReference.Translate([Security.Principal.NTAccount]).Value } catch { $r.IdentityReference.Value }
+            $found.Add("${p}: $name can write")
+        }
+    }
+    return $found | Select-Object -Unique
+}
+
+function Assert-OnlyTrustedWriters([string]$Root, [string[]]$Items, [string]$UserSid) {
+    $foreign = @(Get-ForeignWriters $Root $Items $UserSid)
+    if ($foreign.Count -eq 0) { return }
+    $foreign | Select-Object -First 10 | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+    if ($foreign.Count -gt 10) { Write-Host "  ...and $($foreign.Count - 10) more" -ForegroundColor Yellow }
+    Write-Host "Other accounts can change files in $Root, and this script runs them as administrator." -ForegroundColor Red
+    Write-Host 'Limit the folder to your account, SYSTEM and Administrators, then run this again:' -ForegroundColor Red
+    Write-Host "  icacls `"$Root`" /inheritance:r /grant:r `"*${UserSid}:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`""
+    throw 'Stopped: the repository folder can be changed by other accounts.'
 }
 
 function Act([string]$Description, [scriptblock]$Body) {
@@ -55,6 +100,14 @@ function Act([string]$Description, [scriptblock]$Body) {
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin  = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $UserSid) { $UserSid = $identity.User.Value }
+if ($Elevated -and -not $PublishHash -and -not $WhatIf) { throw 'Internal: the elevated run needs -PublishHash.' }
+
+# 0. Only this user, SYSTEM and Administrators may be able to change what is built and installed.
+$trustItems = @('install.ps1', 'uninstall.ps1', 'build', 'src', 'publish', '.devdata', 'nuget.config', 'BatteryMonitor.slnx')
+if ($WhatIf) {
+    $foreign = @(Get-ForeignWriters $repo $trustItems $UserSid)
+    if ($foreign.Count) { Write-Warning "$($foreign.Count) item(s) in $repo can be changed by other accounts; a real install would stop." }
+} else { Assert-OnlyTrustedWriters $repo $trustItems $UserSid }
 
 # 1. Build as the normal user, before elevating (keeps bin/obj files owned by the user).
 if (-not $NoBuild) {
@@ -100,7 +153,8 @@ try {
         if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
         New-Item -ItemType Directory -Force -Path $staging | Out-Null
         foreach ($part in 'Service', 'Tray') { Copy-Item (Join-Path $repo "publish\$part") (Join-Path $staging $part) -Recurse -Force }
-        if ($PublishHash -and (Get-TreeHash $staging) -ne $PublishHash) {
+        if (-not $PublishHash) { $PublishHash = Get-TreeHash (Join-Path $repo 'publish') } # started elevated: no UAC window
+        if ((Get-TreeHash $staging) -ne $PublishHash) {
             Remove-Item $staging -Recurse -Force
             throw 'The files in publish\ changed after the install started. Nothing was installed; run it again.'
         }
@@ -139,11 +193,28 @@ try {
     }
     Act "Remove $staging" { if (Test-Path $staging) { Remove-Item $staging -Recurse -Force } }
 
-    # 6. Data folder. The tray opens weekly report files directly, so the installing user gets read access.
-    Act "Create $DataDir (SYSTEM + Administrators full, user $UserSid read)" {
+    # 6. Data folder: SYSTEM and Administrators only. A standard user can create folders in ProgramData, so a folder that
+    #    already exists is not trusted: links in it are refused, and owner and permissions are reset on everything inside.
+    #    The tray opens weekly reports directly, so the installing user can read reports\ (and nothing else: data.db
+    #    and the space scan hold other users' file names).
+    Act "Secure $DataDir (SYSTEM + Administrators; user $UserSid reads reports\ only)" {
         New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-        & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${UserSid}:(OI)(CI)RX" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "icacls failed (exit $LASTEXITCODE)" }
+        $links = @(Get-Item -LiteralPath $DataDir -Force) + @(Get-ChildItem -LiteralPath $DataDir -Recurse -Force -ErrorAction SilentlyContinue) |
+            Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+        if ($links) { throw "$DataDir contains links ($($links[0].FullName)). Remove them, then run the install again." }
+        foreach ($a in @(@('/setowner', '*S-1-5-32-544', '/T', '/C', '/Q'),
+                         @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '/Q'))) {
+            & icacls.exe $DataDir @a | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls $($a[0]) failed (exit $LASTEXITCODE)" }
+        }
+        if (Get-ChildItem -LiteralPath $DataDir -Force) {
+            & icacls.exe (Join-Path $DataDir '*') /reset /T /C /Q | Out-Null # children inherit only the folder's entries
+            if ($LASTEXITCODE -ne 0) { throw "icacls /reset failed (exit $LASTEXITCODE)" }
+        }
+        $reports = Join-Path $DataDir 'reports'
+        New-Item -ItemType Directory -Force -Path $reports | Out-Null
+        & icacls.exe $reports /grant "*${UserSid}:(OI)(CI)RX" /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls (reports) failed (exit $LASTEXITCODE)" }
     }
     if ($ImportDevData) {
         $devDir = Join-Path $repo '.devdata'
@@ -155,6 +226,14 @@ try {
                 foreach ($f in 'data.db', 'data.db-wal', 'data.db-shm', 'rules.json') {
                     $p = Join-Path $devDir $f
                     if (Test-Path $p) { Copy-Item $p $DataDir -Force }
+                }
+                # Whose processes the rules act on is set by the service from who saves them, never by a file:
+                # an imported rules.json falls back to the signed-in user's own processes.
+                $rules = Join-Path $DataDir 'rules.json'
+                if (Test-Path $rules) {
+                    $j = Get-Content $rules -Raw | ConvertFrom-Json
+                    foreach ($n in 'actsForAnyone', 'actsForSid', 'actsForIntegrity') { $j.PSObject.Properties.Remove($n) }
+                    [IO.File]::WriteAllText($rules, ($j | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding $false))
                 }
             }
             $summary.Add('Dev data imported.')

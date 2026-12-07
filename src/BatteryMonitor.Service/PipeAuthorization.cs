@@ -24,7 +24,7 @@ public static class PipeAuthorization
     public static readonly IReadOnlySet<string> ReadOnlyOps = new HashSet<string>(StringComparer.Ordinal)
     {
         "status", "battery_series", "sleep_sessions", "rules_get",
-        "health", "charging", "screen_split", "startup_changes", "reports_list", "report_get",
+        "health", "charging", "screen_split", "reports_list", "report_get",
         "export_battery", "sensors", "sensor_series", "storage", "storage_series",
     };
 
@@ -35,6 +35,7 @@ public static class PipeAuthorization
     public static readonly IReadOnlySet<string> PrivateReadOps = new HashSet<string>(StringComparer.Ordinal)
     {
         "top", "alerts", "statement", "processes_now", "export_apps", "startup_list",
+        "startup_changes", // names of the signed-in user's own startup items
     };
 
     /// <summary>Process actions: mutating, and the target must be owned by the caller unless an elevated admin.</summary>

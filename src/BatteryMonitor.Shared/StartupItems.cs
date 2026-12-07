@@ -410,15 +410,21 @@ public static class Csv
         return s.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
     }
 
+    /// <summary>
+    /// Text a spreadsheet would read as a formula (starting with = + - @ tab or CR) gets a leading apostrophe, so it shows
+    /// as text. Process names in an export can be chosen by any user ("=HYPERLINK(...).exe"). Numbers are not changed.
+    /// </summary>
+    public static string Text(string s) => s.Length > 0 && s[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ? "'" + s : s;
+
     public static string Row(IEnumerable<object?> fields) =>
         string.Join(",", fields.Select(f => Field(f switch
         {
             null => "",
-            string s => s,
+            string s => Text(s),
             DateTime d => d.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
             System.Text.Json.JsonElement je => je.ValueKind switch
             {
-                System.Text.Json.JsonValueKind.String => je.GetString() ?? "",
+                System.Text.Json.JsonValueKind.String => Text(je.GetString() ?? ""),
                 System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => "",
                 _ => je.GetRawText(),
             },
