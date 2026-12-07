@@ -202,10 +202,11 @@ const alertTitle = a => {
     case 'charging_habit': return 'Charging habit';
     case 'weekly': return 'Weekly battery report';
     case 'heat': return 'CPU running hot';
+    case 'unclean_shutdown': return 'Laptop shut down without warning';
     default: return 'Battery Monitor';
   }
 };
-const alertHot = k => ['stuck', 'drain', 'unusual', 'battery_low', 'unexpected_wake', 'autokill', 'heat'].includes(k);
+const alertHot = k => ['stuck', 'drain', 'unusual', 'battery_low', 'unexpected_wake', 'autokill', 'heat', 'unclean_shutdown'].includes(k);
 /* Repeats of the same kind and name within 24 h become one entry: the latest alert plus a count. */
 function collapseAlerts(list) {
   const out = [], seen = new Map();

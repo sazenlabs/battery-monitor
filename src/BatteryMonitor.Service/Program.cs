@@ -55,5 +55,13 @@ var host = builder.Build();
 // Console mode has no service control manager, so listen for sleep and resume through SystemEvents.
 var power = host.Services.GetRequiredService<PowerEvents>();
 if (!WindowsServiceHelpers.IsWindowsService()) power.HookSystemEvents();
+try
+{
+    UncleanShutdownCheck.Run(host.Services.GetRequiredService<Db>(), UncleanShutdownCheck.ReadSystemLog, DateTime.UtcNow);
+}
+catch (Exception ex)
+{
+    host.Services.GetRequiredService<ILogger<PowerEvents>>().LogWarning(ex, "Could not check for an unclean shutdown");
+}
 try { host.Run(); }
 finally { power.Unhook(); }
