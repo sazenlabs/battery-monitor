@@ -202,11 +202,17 @@ try {
         $links = @(Get-Item -LiteralPath $DataDir -Force) + @(Get-ChildItem -LiteralPath $DataDir -Recurse -Force -ErrorAction SilentlyContinue) |
             Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
         if ($links) { throw "$DataDir contains links ($($links[0].FullName)). Remove them, then run the install again." }
-        foreach ($a in @(@('/setowner', '*S-1-5-32-544', '/T', '/C', '/Q'),
-                         @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '/Q'))) {
-            & icacls.exe $DataDir @a | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "icacls $($a[0]) failed (exit $LASTEXITCODE)" }
+        & icacls.exe $DataDir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed (exit $LASTEXITCODE)" }
+        # Replace the folder's whole ACL: /grant:r keeps other explicit entries (such as an older user grant).
+        $acl = New-Object System.Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+        foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule (
+                (New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
         }
+        (Get-Item -LiteralPath $DataDir -Force).SetAccessControl($acl)
         if (Get-ChildItem -LiteralPath $DataDir -Force) {
             & icacls.exe (Join-Path $DataDir '*') /reset /T /C /Q | Out-Null # children inherit only the folder's entries
             if ($LASTEXITCODE -ne 0) { throw "icacls /reset failed (exit $LASTEXITCODE)" }
