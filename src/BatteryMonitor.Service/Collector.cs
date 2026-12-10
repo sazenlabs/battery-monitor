@@ -108,6 +108,22 @@ public sealed class Collector : BackgroundService
     /// Once per hour (and on start, which backfills from the raw rows): roll up complete hours and check the weekly
     /// charging reminder. Once per day: read the battery report, off the sampling thread.
     /// </summary>
+    private Task _summarising = Task.CompletedTask;
+    private DateTime _lastSummarisedHour;
+
+    /// <summary>Keeps the hourly process totals up to date. The first run covers two weeks, so it must not delay sampling.</summary>
+    private void SummariseInBackground(DateTime now)
+    {
+        var hour = Db.FloorHour(now - Db.HourSettle);
+        if (hour == _lastSummarisedHour || !_summarising.IsCompleted) return;
+        _lastSummarisedHour = hour;
+        _summarising = Task.Run(() =>
+        {
+            try { _db.SummariseProcessHours(now); }
+            catch (Exception ex) { _log.LogError(ex, "Summing process hours failed"); }
+        });
+    }
+
     private void Housekeeping(DateTime now)
     {
         var hour = Db.FloorHour(now);
@@ -285,6 +301,7 @@ public sealed class Collector : BackgroundService
         }
 
         Housekeeping(now);
+        SummariseInBackground(now);
 
         if (now - _lastPurgeUtc >= PurgeEvery)
         {

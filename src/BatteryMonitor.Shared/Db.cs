@@ -24,7 +24,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
 
     private static readonly HashSet<string> SampleTables = new(StringComparer.Ordinal)
     {
-        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes", "sensor_samples", "volume_samples", "file_changes"
+        "battery_samples", "process_samples", "power_events", "meta", "alerts", "rollup_hours", "rollup_apps", "health", "startup_changes", "sensor_samples", "volume_samples", "file_changes", "process_hours"
     };
 
     private readonly string _connectionString;
@@ -165,6 +165,20 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 kind   TEXT    NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ix_file_changes_utc ON file_changes(utc);
+            CREATE TABLE IF NOT EXISTS process_hours (
+                hour_utc      TEXT    NOT NULL,
+                pid           INTEGER NOT NULL,
+                name          TEXT    NOT NULL,
+                path          TEXT    NULL,
+                service_names TEXT    NULL,
+                energy_mwh    REAL    NOT NULL,
+                cpu_ms        INTEGER NOT NULL,
+                first_utc     TEXT    NOT NULL,
+                last_utc      TEXT    NOT NULL,
+                chip_mwh      REAL    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_process_hours_hour ON process_hours(hour_utc);
+            CREATE TABLE IF NOT EXISTS process_hours_done (hour_utc TEXT PRIMARY KEY);
             INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '6');
             UPDATE meta SET value = '6' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 6;
             """);
@@ -530,6 +544,8 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
                 DELETE FROM sensor_samples WHERE utc < $cutoff;
                 DELETE FROM volume_samples WHERE utc < $cutoff;
                 DELETE FROM file_changes WHERE utc < $cutoff;
+                DELETE FROM process_hours WHERE hour_utc < $cutoff;
+                DELETE FROM process_hours_done WHERE hour_utc < $cutoff;
                 DELETE FROM rollup_hours WHERE hour_utc < $rollupCutoff;
                 DELETE FROM rollup_apps WHERE hour_utc < $rollupCutoff;
                 """;
@@ -684,14 +700,7 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
 
             using (var cmd = con.CreateCommand())
             {
-                cmd.CommandText = """
-                    SELECT pid, name, MAX(path), MAX(service_names), SUM(energy_mwh), SUM(cpu_ms_delta),
-                           MIN(utc), MAX(utc), SUM(chip_mwh)
-                    FROM process_samples WHERE utc >= $from AND utc < $to
-                    GROUP BY pid, name;
-                    """;
-                cmd.Parameters.AddWithValue("$from", from);
-                cmd.Parameters.AddWithValue("$to", to);
+                UseProcessTotals(con, cmd, fromUtc, toUtc);
                 using var r = cmd.ExecuteReader();
                 var groups = new Dictionary<string, List<(ChildDto Child, DateTime First, DateTime Last)>>(StringComparer.OrdinalIgnoreCase);
                 while (r.Read())
@@ -742,6 +751,104 @@ public sealed class Db : IDisposable, IMetaStore, IRollupSource
         recorded = Math.Min(recorded, period);
 
         return new StatementDto(fromUtc, toUtc, drained, charged, slept, baseline, unattributed, apps, recorded, period);
+    }
+
+    /// <summary>How long after an hour ends before it is summed, so its last samples are surely written.</summary>
+    public static readonly TimeSpan HourSettle = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Sums each finished hour of process samples into process_hours, newest first. A day holds about a million raw
+    /// rows, too many to add up on every statement request. One transaction per hour, so the collector is never held up
+    /// for long. Returns how many hours were added.
+    /// </summary>
+    public int SummariseProcessHours(DateTime nowUtc, CancellationToken ct = default)
+    {
+        var end = FloorHour(nowUtc - HourSettle);
+        using var con = Open();
+        string? oldest;
+        using (var cmd = con.CreateCommand())
+        {
+            cmd.CommandText = "SELECT MIN(utc) FROM process_samples;";
+            oldest = cmd.ExecuteScalar() as string;
+        }
+        if (oldest is null) return 0;
+        var first = FloorHour(Max(Parse(oldest), nowUtc.AddDays(-RetentionDays)));
+        var done = DoneHours(con, first, end);
+
+        int added = 0;
+        for (var h = end.AddHours(-1); h >= first && !ct.IsCancellationRequested; h = h.AddHours(-1))
+        {
+            if (done.Contains(Iso(h))) continue;
+            using var tx = con.BeginTransaction();
+            using var cmd = con.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO process_hours(hour_utc, pid, name, path, service_names, energy_mwh, cpu_ms, first_utc, last_utc, chip_mwh)
+                SELECT $hour, pid, name, MAX(path), MAX(service_names), SUM(energy_mwh), SUM(cpu_ms_delta), MIN(utc), MAX(utc), SUM(chip_mwh)
+                FROM process_samples WHERE utc >= $hour AND utc < $next
+                GROUP BY pid, name;
+                INSERT INTO process_hours_done(hour_utc) VALUES ($hour);
+                """;
+            cmd.Parameters.AddWithValue("$hour", Iso(h));
+            cmd.Parameters.AddWithValue("$next", Iso(h.AddHours(1)));
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+            added++;
+        }
+        return added;
+    }
+
+    private static HashSet<string> DoneHours(SqliteConnection con, DateTime from, DateTime to)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "SELECT hour_utc FROM process_hours_done WHERE hour_utc >= $from AND hour_utc < $to;";
+        cmd.Parameters.AddWithValue("$from", Iso(from));
+        cmd.Parameters.AddWithValue("$to", Iso(to));
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) set.Add(r.GetString(0));
+        return set;
+    }
+
+    /// <summary>
+    /// Sets up the per-process totals for [from, to): whole hours already summed come from process_hours, everything
+    /// else (the part hours at each end, and hours not summed yet) from the raw samples.
+    /// </summary>
+    private static void UseProcessTotals(SqliteConnection con, SqliteCommand cmd, DateTime fromUtc, DateTime toUtc)
+    {
+        var parts = new List<string>();
+        void Add(bool summed, DateTime a, DateTime b)
+        {
+            if (b <= a) return;
+            int i = parts.Count;
+            parts.Add(summed
+                ? $"SELECT pid, name, path, service_names, energy_mwh, cpu_ms, first_utc, last_utc, chip_mwh FROM process_hours WHERE hour_utc >= $a{i} AND hour_utc < $b{i}"
+                : $"SELECT pid, name, path, service_names, energy_mwh, cpu_ms_delta AS cpu_ms, utc AS first_utc, utc AS last_utc, chip_mwh FROM process_samples WHERE utc >= $a{i} AND utc < $b{i}");
+            cmd.Parameters.AddWithValue($"$a{i}", Iso(a));
+            cmd.Parameters.AddWithValue($"$b{i}", Iso(b));
+        }
+
+        var start = fromUtc.Kind == DateTimeKind.Local ? fromUtc.ToUniversalTime() : fromUtc;
+        var stop = toUtc.Kind == DateTimeKind.Local ? toUtc.ToUniversalTime() : toUtc;
+        var hour = FloorHour(start);
+        if (hour < start) hour = hour.AddHours(1);
+        var done = DoneHours(con, hour, stop);
+
+        var rawFrom = start;
+        while (hour.AddHours(1) <= stop)
+        {
+            if (!done.Contains(Iso(hour))) { hour = hour.AddHours(1); continue; }
+            var runStart = hour;
+            while (hour.AddHours(1) <= stop && done.Contains(Iso(hour))) hour = hour.AddHours(1);
+            Add(false, rawFrom, runStart);
+            Add(true, runStart, hour);
+            rawFrom = hour;
+        }
+        Add(false, rawFrom, stop);
+        if (parts.Count == 0) Add(false, start, start.AddTicks(1));
+
+        cmd.CommandText = "SELECT pid, name, MAX(path), MAX(service_names), SUM(energy_mwh), SUM(cpu_ms), MIN(first_utc), MAX(last_utc), SUM(chip_mwh) FROM ("
+            + string.Join(" UNION ALL ", parts) + ") GROUP BY pid, name;";
     }
 
     /// <summary>

@@ -104,14 +104,25 @@ public sealed class PipeServer : BackgroundService
 
     private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        var line = await ReadLineAsync(pipe, MaxRequestBytes, timeout.Token).ConfigureAwait(false);
+        string? line;
+        using (var reading = Limit(ct))
+            line = await ReadLineAsync(pipe, MaxRequestBytes, reading.Token).ConfigureAwait(false);
         // Impersonation only works after the first read, so the caller is identified here.
         var response = line is null ? Ser(new ActionResultDto(false, "Request too large.")) : Handle(line, CallerGather.Of(pipe));
-        await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), timeout.Token).ConfigureAwait(false);
-        await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+        // The write gets its own time limit: working out the answer must not use it up, or a slow request gets no reply.
+        using (var writing = Limit(ct))
+        {
+            await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), writing.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(writing.Token).ConfigureAwait(false);
+        }
         await DrainAsync(pipe, DrainTimeout, ct).ConfigureAwait(false);
+    }
+
+    private static CancellationTokenSource Limit(CancellationToken ct)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        source.CancelAfter(TimeSpan.FromSeconds(5));
+        return source;
     }
 
     /// <summary>How long the client gets to read the reply and close its end.</summary>

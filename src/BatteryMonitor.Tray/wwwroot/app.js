@@ -58,7 +58,7 @@ function fmtDur(sec) {
 }
 const fmtLeft = min => { const m = Math.round(min), h = Math.floor(m / 60); return '~' + (h > 0 ? `${h} h ${pad(m % 60)} m` : `${m} m`); };
 const iso = t => new Date(t).toISOString();
-const errText = e => e?.message === 'service_unavailable' ? 'The Battery Monitor service is not running, so there is no data to show. Start the service, then retry.'
+const errText = e => e?.message === 'service_unavailable' ? 'The Battery Monitor service did not answer. Retry in a moment; if this keeps happening, check that the service is running.'
   : e?.message === 'no_host' ? 'This page only works inside the Battery Monitor window.'
   : e?.message === 'timeout' ? 'The service did not answer in time.' : 'Something went wrong: ' + (e?.message || 'unknown error') + '.';
 
@@ -1260,7 +1260,7 @@ $('#v-storage').addEventListener('click', async e => {
 // Used space per drive, sampled with the battery (every 30 s), drawn as the change since the start of the period so
 // small growth is visible. Dragging across it itemises the span: drives, apps (bytes read and written) and files
 // (from the NTFS change journal). The period is the Statement's.
-S.sgMode = 'all'; S.sgDrive = null; S.sgSel = null; S.sgSeries = null; S.sgStmt = null;
+S.sgMode = 'all'; S.sgOnly = null; S.sgDrive = null; S.sgSel = null; S.sgSeries = null; S.sgStmt = null;
 const SGH = 210, SGPL = 64, SGPR = 12, SGPT = 12, SGPB = 26;
 let SGW = 900, sgDrag = null, sgMoved = false, sgTok = 0;
 const sgsvg = $('#sgc');
@@ -1291,7 +1291,11 @@ async function loadSgItems(tok = sgTok) {
 // The lines to draw: one for all drives together (summed at the same sample times), or one per drive.
 function sgLines() {
   const ser = S.sgSeries || [];
-  if (S.sgMode === 'drive') return ser.map((d, i) => ({ key: d.drive, pts: d.pts, i }));
+  if (S.sgMode === 'drive') {
+    const each = ser.map((d, i) => ({ key: d.drive, pts: d.pts, i }));
+    const only = each.filter(l => l.key === S.sgOnly); // a drive picked in the legend is shown on its own
+    return only.length ? only : each;
+  }
   const m = new Map();
   for (const d of ser) for (const p of d.pts) { const k = Math.round(p.t / 5000); const e = m.get(k); if (e) { e.used += p.used; e.n++; } else m.set(k, { t: p.t, used: p.used, n: 1 }); }
   return [{ key: 'All drives', pts: [...m.values()].filter(p => p.n === ser.length).sort((x, y) => x.t - y.t), i: 0 }];
@@ -1305,7 +1309,8 @@ function drawSg() {
   const css = getComputedStyle(document.documentElement), mu = css.getPropertyValue('--ink-3'), hair = css.getPropertyValue('--hair'), cr = css.getPropertyValue('--credit');
   const cols = sgColors();
   const lines = sgLines().map(l => ({ ...l, base: l.pts[0]?.used ?? 0 }));
-  $('#sg-keys').innerHTML = S.sgMode === 'drive' ? lines.map(l => `<span class="sgkey"><i class="sw" style="border-top:2px solid ${cols[l.i % cols.length]}"></i>${esc(l.key)}</span>`).join('') : '';
+  const only = lines.length === 1 && lines[0].key === S.sgOnly ? S.sgOnly : null;
+  setHtml($('#sg-keys'), S.sgMode === 'drive' ? (S.sgSeries || []).map((d, i) => `<button type="button" class="sgkey${only && only !== d.drive ? ' off' : ''}" data-drive="${esc(d.drive)}" aria-pressed="${only === d.drive}" title="${only === d.drive ? 'Show all drives' : `Show only ${esc(d.drive)}`}"><i class="sw" style="border-top:2px solid ${cols[i % cols.length]}"></i>${esc(d.drive)}</button>`).join('') : '');
   let s = '';
   const all = lines.flatMap(l => l.pts.map(p => p.used - l.base));
   if (!all.length) {
@@ -1393,6 +1398,14 @@ $$('#sg-mode button').forEach(b => b.onclick = () => {
   S.sgMode = b.dataset.m;
   $$('#sg-mode button').forEach(x => x.setAttribute('aria-pressed', x === b));
   drawSg();
+});
+$('#sg-keys').addEventListener('click', e => {
+  const b = e.target.closest('[data-drive]');
+  if (!b) return;
+  const d = b.dataset.drive;
+  S.sgOnly = S.sgOnly === d ? null : d;
+  drawSg();
+  [...$$('#sg-keys [data-drive]')].find(x => x.dataset.drive === d)?.focus();
 });
 $('#sg-prev').onclick = () => stepPeriod(-1);
 $('#sg-next').onclick = () => stepPeriod(1);

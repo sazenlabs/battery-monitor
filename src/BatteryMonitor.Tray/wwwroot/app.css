@@ -366,7 +366,10 @@ h3.sub-cap{font-size:var(--t-xs);letter-spacing:.07em;color:var(--ink-2);font-we
 .vbar i.full{background:var(--debit);opacity:1}
 .crumbs{font-size:var(--t-sm);margin:var(--s3) 0 var(--s2)}
 .v.db{color:var(--debit-ink)}
-.sgkey{display:inline-flex;align-items:center;margin-right:var(--s3)}
+.sgkey{display:inline-flex;align-items:center;margin-right:var(--s2);padding:var(--s1) var(--s2);background:none;border:1px solid transparent;font:inherit;color:inherit;cursor:pointer}
+.sgkey:hover{border-color:var(--ink-3)}
+.sgkey[aria-pressed="true"]{border-color:var(--ink)}
+.sgkey.off{opacity:.5}
 .chips.sgdrv{margin:var(--s2) 0}
 .v.up{color:var(--debit-ink)} .v.down{color:var(--credit)}
 td.up{color:var(--debit-ink)} td.down{color:var(--credit)}
