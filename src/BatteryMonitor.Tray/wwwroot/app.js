@@ -346,6 +346,7 @@ async function loadItems(tok = loadToken) {
   // The live process list says which apps in the statement still run (ended ones get no Suspend/Kill).
   const [stmt, now] = await Promise.all([call('statement', { fromUtc: iso(a), toUtc: iso(b) }), call('processes_now').catch(() => null)]);
   if (tok !== loadToken) return;
+  if (stmt?.ok === false) throw new Error(stmt.message || 'The service could not build the statement');
   S.stmt = stmt;
   if (now?.processes) { S.procs = now.processes; S.procsAt = Date.now(); }
   updateTitle();

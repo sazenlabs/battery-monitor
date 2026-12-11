@@ -17,21 +17,30 @@ internal static class CallerGather
 
     private const uint NoSession = 0xFFFFFFFF;
 
+    // The client's token is identification-level, and while impersonating it .NET cannot load an assembly: the load
+    // fails, the failure is cached, and every later caller is refused until the service restarts. So run the same
+    // code once as ourselves first, and do nothing under impersonation but take the identity.
+    static CallerGather()
+    {
+        using var self = WindowsIdentity.GetCurrent();
+        Inspect(self);
+    }
+
+    private static (string? Sid, bool Remote, bool Admin, int Integrity) Inspect(WindowsIdentity id) => (
+        id.User?.Value,
+        id.Groups?.Contains(new SecurityIdentifier(WellKnownSidType.NetworkSid, null)) == true,
+        new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator),
+        BatteryMonitor.Shared.ProcessOwner.IntegrityRid(id.Token) ?? 0x1000); // unknown: treat as low
+
     /// <summary>Never throws. On any failure the caller gets the least privilege (no SID, not console, not admin).</summary>
     public static CallerInfo Of(NamedPipeServerStream pipe)
     {
         try
         {
-            string? sid = null; bool admin = false, remote = false; int integrity = 0x1000;
-            pipe.RunAsClient(() =>
-            {
-                using var id = WindowsIdentity.GetCurrent();
-                sid = id.User?.Value;
-                var network = new SecurityIdentifier(WellKnownSidType.NetworkSid, null);
-                remote = id.Groups?.Contains(network) == true;
-                admin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
-                integrity = BatteryMonitor.Shared.ProcessOwner.IntegrityRid(id.Token) ?? 0x1000; // unknown: treat as low
-            });
+            WindowsIdentity? client = null;
+            pipe.RunAsClient(() => client = WindowsIdentity.GetCurrent());
+            using var id = client!;
+            var (sid, remote, admin, integrity) = Inspect(id);
             if (remote || sid is null) return new CallerInfo(!remote, sid, false, false, integrity);
 
             uint console = WTSGetActiveConsoleSessionId();
