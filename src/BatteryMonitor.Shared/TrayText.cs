@@ -101,10 +101,11 @@ public static class TrayText
             case "weekly": return "Weekly battery report";
             case "heat": return "CPU running hot";
             case "unclean_shutdown": return "Laptop shut down without warning";
+            case "system_restart": return a.Name == "Windows Update" ? "Windows Update restarted the laptop" : "Windows restarted the laptop";
             default: return "Battery Monitor";
         }
     }
 
     /// <summary>True for alerts that deserve the warning icon.</summary>
-    public static bool IsWarning(string kind) => kind is "stuck" or "drain" or "unusual" or "battery_low" or "unexpected_wake" or "autokill" or "heat" or "unclean_shutdown";
+    public static bool IsWarning(string kind) => kind is "stuck" or "drain" or "unusual" or "battery_low" or "unexpected_wake" or "autokill" or "heat" or "unclean_shutdown" or "system_restart";
 }

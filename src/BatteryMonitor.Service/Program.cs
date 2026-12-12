@@ -63,5 +63,13 @@ catch (Exception ex)
 {
     host.Services.GetRequiredService<ILogger<PowerEvents>>().LogWarning(ex, "Could not check for an unclean shutdown");
 }
+try
+{
+    SystemRestartCheck.Run(host.Services.GetRequiredService<Db>(), SystemRestartCheck.ReadSystemLog, DateTime.UtcNow);
+}
+catch (Exception ex)
+{
+    host.Services.GetRequiredService<ILogger<PowerEvents>>().LogWarning(ex, "Could not check for a Windows restart");
+}
 try { host.Run(); }
 finally { power.Unhook(); }
