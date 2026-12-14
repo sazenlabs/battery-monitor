@@ -32,6 +32,8 @@ $DataDir     = Join-Path $env:ProgramData 'BatteryMonitor'
 $ServiceExe  = Join-Path $InstallDir 'Service\BatteryMonitor.Service.exe'
 $TrayExe     = Join-Path $InstallDir 'Tray\BatteryMonitor.Tray.exe'
 $RunKeyPath  = 'Software\Microsoft\Windows\CurrentVersion\Run'
+# Why the last elevated run failed, for the window that asked for it. Only administrators can write under Program Files.
+$ErrorFile   = Join-Path $InstallDir 'install-error.txt'
 
 # One SHA-256 over every file of publish\Service and publish\Tray (relative path + file hash, sorted).
 function Get-TreeHash([string]$Root) {
@@ -91,6 +93,24 @@ function Assert-OnlyTrustedWriters([string]$Root, [string[]]$Items, [string]$Use
     throw 'Stopped: the repository folder can be changed by other accounts.'
 }
 
+# After a failed upgrade: start whatever was running before, so a failure does not leave the app switched off.
+# Returns a line for each thing it did or could not do.
+function Restore-Running([bool]$Service, [bool]$Tray) {
+    if ($Service) {
+        try {
+            Start-Service -Name $ServiceName
+            (Get-Service $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+            'The service is running again.'
+        } catch { "The service could NOT be started again: $($_.Exception.Message)" }
+    }
+    if ($Tray -and -not (Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue)) {
+        try {
+            Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList "`"$TrayExe`""
+            'The tray was started again.'
+        } catch { "The tray could NOT be started again: $($_.Exception.Message)" }
+    }
+}
+
 function Act([string]$Description, [scriptblock]$Body) {
     if ($WhatIf) { Write-Host "[WhatIf] $Description"; return }
     Write-Host "-> $Description"
@@ -129,10 +149,16 @@ if (-not $isAdmin -and -not $WhatIf) {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-NoBuild',
                  '-UserSid', $UserSid, '-Elevated', '-PublishHash', $hash)
     if ($ImportDevData) { $argList += '-ImportDevData' }
+    $asked = Get-Date
     try {
         # Wait, and pass on the elevated run's result: a failed install must not look like a success here.
         $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs -Wait -PassThru
-        if ($p.ExitCode -ne 0) { Write-Host "The elevated install failed (exit $($p.ExitCode))." -ForegroundColor Red; exit $p.ExitCode }
+        if ($p.ExitCode -ne 0) {
+            Write-Host "The elevated install failed (exit $($p.ExitCode))." -ForegroundColor Red
+            $why = Get-Item -LiteralPath $ErrorFile -ErrorAction SilentlyContinue
+            if ($why -and $why.LastWriteTime -ge $asked) { Get-Content -LiteralPath $ErrorFile | Write-Host -ForegroundColor Red }
+            exit $p.ExitCode
+        }
     } catch {
         Write-Error 'Elevation was cancelled or failed; nothing was installed.'
         exit 1
@@ -142,7 +168,10 @@ if (-not $isAdmin -and -not $WhatIf) {
 if (-not $isAdmin) { Write-Host '[WhatIf] Would ask for administrator rights once (UAC) and continue elevated.' }
 
 $summary = [System.Collections.Generic.List[string]]::new()
+$serviceWasRunning = $false
+$trayWasRunning = $false
 try {
+    if (-not $WhatIf) { Remove-Item -LiteralPath $ErrorFile -Force -ErrorAction SilentlyContinue }
     $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($existing) { $summary.Add('Existing installation found: upgrading.') }
 
@@ -161,6 +190,8 @@ try {
     }
 
     # 4. Stop the tray and the service so files can be replaced.
+    $serviceWasRunning = [bool]($existing -and $existing.Status -eq 'Running')
+    $trayWasRunning = [bool](Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue)
     Act 'Stop the tray app if it is running, and wait until it has exited' {
         $tray = Get-Process -Name 'BatteryMonitor.Tray' -ErrorAction SilentlyContinue
         if ($tray) { $tray | Stop-Process -Force; $tray | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue }
@@ -172,6 +203,9 @@ try {
                 Stop-Service -Name $ServiceName -Force
                 (Get-Service $ServiceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
             }
+            # "Stopped" can come before the process is gone, and its files stay locked until then.
+            Get-Process -Name 'BatteryMonitor.Service' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $ServiceExe } | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
         }
     }
 
@@ -321,7 +355,12 @@ try {
 }
 catch {
     Write-Host ''
-    Write-Host "INSTALL FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    $report = @("INSTALL FAILED: $($_.Exception.Message)")
+    $report += @(Restore-Running $serviceWasRunning $trayWasRunning)
+    $report | Write-Host -ForegroundColor Red
+    if (-not $WhatIf -and (Test-Path $InstallDir)) {
+        try { Set-Content -LiteralPath $ErrorFile -Value $report -Encoding UTF8 } catch { }
+    }
     $failed = $true
 }
 finally {
