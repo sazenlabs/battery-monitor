@@ -170,7 +170,8 @@ function renderLive(err) {
   }
   renderNotices();
 }
-const fmtRpm = v => v === 0 ? 'off' : v.toLocaleString('en') + ' RPM';
+// The controller reads 0-300 when the fan is stopped or turning too slowly to measure (it was heard running while a 0 showed).
+const fmtRpm = v => v < 500 ? 'very slow or off' : v.toLocaleString('en') + ' RPM';
 // CPU temperature and fan speed in Balance now, every 2 s while the dashboard is visible (the battery figures stay at 10 s).
 // Needs PawnIO: the row stays hidden without a reading. Red from the heat alert's limit.
 let nowTempBusy = false;
