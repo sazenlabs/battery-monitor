@@ -9,7 +9,11 @@ public sealed record CoreSensorDto(int N, double? ClockMhz, double? EffectiveMhz
 /// run); unsupported (no CPU sensors found); error.
 /// </summary>
 public sealed record SensorsDto(string State, string? Note, string? CpuName, double? TempC, double? PackageW,
-    double? AvgClockMhz, double? AvgEffectiveMhz, IReadOnlyList<CoreSensorDto> Cores, DateTime Utc);
+    double? AvgClockMhz, double? AvgEffectiveMhz, IReadOnlyList<CoreSensorDto> Cores, DateTime Utc)
+{
+    /// <summary>Fan speed from the ThinkPad's embedded controller; 0 when the fan is off, null when not available.</summary>
+    public int? FanRpm { get; init; }
+}
 
 /// <summary>Saved CPU temperature and package power, one row per collector sample.</summary>
 public sealed record SensorPoint(DateTime Utc, double? TempC, double? PackageW);

@@ -170,7 +170,8 @@ function renderLive(err) {
   }
   renderNotices();
 }
-// CPU temperature in Balance now, every 2 s while the dashboard is visible (the battery figures stay at 10 s).
+const fmtRpm = v => v === 0 ? 'off' : v.toLocaleString('en') + ' RPM';
+// CPU temperature and fan speed in Balance now, every 2 s while the dashboard is visible (the battery figures stay at 10 s).
 // Needs PawnIO: the row stays hidden without a reading. Red from the heat alert's limit.
 let nowTempBusy = false;
 async function nowTempTick() {
@@ -186,6 +187,8 @@ async function nowTempTick() {
         (sn.packageW != null ? ` <span class="hint nw">${sn.packageW.toFixed(1)}&nbsp;W</span>` : '');
       $('#now-temp-row').title = `CPU package temperature and power, every 2 s. The heat alert counts ${hotAt} °C as hot.`;
     }
+    $('#now-fan-row').hidden = sn?.fanRpm == null;
+    if (sn?.fanRpm != null) $('#now-fan').textContent = fmtRpm(sn.fanRpm);
   } finally { nowTempBusy = false; }
 }
 const alertTitle = a => {
@@ -1036,7 +1039,7 @@ $('#ap-clear').onclick = () => { $('#ap-q').value = ''; S.apF = 'all'; renderApp
 /* ---------- live system (Processes view) ---------- */
 // Readings come from the tray itself (performance counters in the signed-in session), every 2 s while the view is open.
 const SYS_N = 60;
-S.sys = { h: { cpu: [], mem: [], gpu: [], disk: [], net: [], temp: [], pkg: [] }, last: null, sens: null, busy: false };
+S.sys = { h: { cpu: [], mem: [], gpu: [], disk: [], net: [], temp: [], pkg: [], fan: [] }, last: null, sens: null, busy: false };
 const fmtRate = b => b == null ? '–' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s' : b >= 1024 ? Math.round(b / 1024) + ' KB/s' : Math.round(b) + ' B/s';
 function spark(arr, max) {
   const W = 100, H = 22, n = arr.length;
@@ -1080,6 +1083,7 @@ function sensorsHtml(d, metric) {
     s.cores.map(c => `<tr><td>#${c.n}</td><td class="r">${ghz(c.clockMhz)}</td><td class="r">${ghz(c.effectiveMhz)}</td><td class="r">${c.powerW != null ? c.powerW.toFixed(1) + ' W' : '–'}</td></tr>`).join('') +
     `</tbody></table>` : '';
   return metric('CPU temperature', s.tempC != null ? s.tempC.toFixed(2) + ' °C' : '–', `hottest in the last 2 min ${hot.toFixed(2)} °C${word}`, h.temp, 105) +
+    (s.fanRpm != null ? metric('Fan speed', fmtRpm(s.fanRpm), 'from the laptop’s embedded controller', h.fan) : '') +
     metric('CPU power', s.packageW != null ? s.packageW.toFixed(1) + ' W' : '–',
       `whole chip · clock ${ghz(s.avgClockMhz)} set, ${ghz(s.avgEffectiveMhz)} effective (the average over idle moments)`, h.pkg) +
     cores;
@@ -1103,7 +1107,7 @@ async function sysTick() {
       call('sensors').catch(e => ({ state: 'error', note: errText(e), cores: [] }))]);
     S.sys.sens = sens;
     if (sens.state === 'ok') {
-      for (const [k, v] of [['temp', sens.tempC], ['pkg', sens.packageW]]) { S.sys.h[k].push(v ?? 0); if (S.sys.h[k].length > SYS_N) S.sys.h[k].shift(); }
+      for (const [k, v] of [['temp', sens.tempC], ['pkg', sens.packageW], ['fan', sens.fanRpm]]) { S.sys.h[k].push(v ?? 0); if (S.sys.h[k].length > SYS_N) S.sys.h[k].shift(); }
     }
     const h = S.sys.h, push = (k, v) => { h[k].push(v ?? 0); if (h[k].length > SYS_N) h[k].shift(); };
     if (d.cpuPercent != null) { // the first reading has no rates yet

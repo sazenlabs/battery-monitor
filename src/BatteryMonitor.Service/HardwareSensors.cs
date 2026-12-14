@@ -15,6 +15,7 @@ public sealed class HardwareSensors : IDisposable
     private readonly object _lock = new();
     private readonly ILogger<HardwareSensors> _log;
     private Computer? _computer;
+    private readonly FanReader _fan = new();
     private SensorsDto? _last;
     private DateTime _lastDriverCheck = DateTime.MinValue;
     private bool _driverRunning;
@@ -57,7 +58,8 @@ public sealed class HardwareSensors : IDisposable
             if (cpu is null) return Sensors.Map(null, [], now);
             cpu.Update();
             var raw = cpu.Sensors.Select(s => new RawSensor(s.SensorType.ToString(), s.Name, s.Value)).ToList();
-            return Sensors.Map(cpu.Name, raw, now);
+            var dto = Sensors.Map(cpu.Name, raw, now);
+            return dto.State == "ok" ? dto with { FanRpm = _fan.Read(now) } : dto;
         }
         catch (Exception ex)
         {
@@ -92,6 +94,7 @@ public sealed class HardwareSensors : IDisposable
         {
             _disposed = true;
             CloseComputer();
+            _fan.Dispose();
         }
     }
 }
