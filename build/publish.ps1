@@ -14,13 +14,15 @@ if (-not (Test-Path $dotnet)) { $dotnet = (Get-Command dotnet -ErrorAction Stop)
 $out = Join-Path $repo 'publish'
 $sc = if ($SelfContained) { 'true' } else { 'false' }
 
+# Native DLLs (WebView2Loader, e_sqlite3...) stay next to the exe. Bundled, they are unpacked to %TEMP%\.net at start,
+# and a temp cleanup while the app runs deletes the ones not loaded yet: the dashboard then cannot open.
 foreach ($name in 'Service', 'Tray') {
     $proj = Join-Path $repo "src\BatteryMonitor.$name\BatteryMonitor.$name.csproj"
     $dest = Join-Path $out $name
     if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
     Write-Host "Publishing $name -> $dest (self-contained: $sc)"
     & $dotnet publish $proj -c Release -r win-x64 --self-contained $sc `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:DebugType=none `
         -o $dest --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $name (exit $LASTEXITCODE)" }
 }
